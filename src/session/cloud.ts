@@ -52,11 +52,14 @@ export class CloudSession extends BaseSession {
   private unsubs: Array<() => void> = [];
   private aiTimer: ReturnType<typeof setTimeout> | null = null;
   private aiRunning = false;
+  /** 後端認得的身分；Firestore 版是匿名登入的 uid，規則靠它驗房主與棋步作者 */
+  private me: string;
 
   constructor(opts: CloudOptions) {
     super();
     this.opts = opts;
     this.store = opts.store;
+    this.me = opts.clientId;
     this.setupId = opts.intent.kind === 'create' ? opts.intent.setupId : '2p4';
     this.game = createGame(setupById(this.setupId).config);
     void this.start();
@@ -66,6 +69,7 @@ export class CloudSession extends BaseSession {
 
   private async start(): Promise<void> {
     try {
+      this.me = (await this.store.identity?.()) ?? this.me;
       const code =
         this.opts.intent.kind === 'create'
           ? await this.createRoom(this.opts.intent.setupId)
@@ -82,7 +86,7 @@ export class CloudSession extends BaseSession {
         this.setupId = existing.setupId;
       }
 
-      const seat = await this.store.claimSeat(code, this.opts.clientId, this.opts.name);
+      const seat = await this.store.claimSeat(code, this.me, this.opts.name);
       if (this.disposed) return;
       if (seat < 0) {
         this.fail('這間房已經滿了');
@@ -109,7 +113,7 @@ export class CloudSession extends BaseSession {
       }));
       const ok = await this.store.createRoom(code, {
         setupId,
-        hostId: this.opts.clientId,
+        hostId: this.me,
         seats,
         moveCount: 0,
       });
@@ -129,7 +133,7 @@ export class CloudSession extends BaseSession {
         const changedSetup = room.setupId !== this.setupId;
         this.room = room;
         this.setupId = room.setupId;
-        const seat = room.seats.findIndex((s) => s.owner === this.opts.clientId);
+        const seat = room.seats.findIndex((s) => s.owner === this.me);
         if (seat >= 0) this.mySeat = seat;
         if (changedSetup) this.optimistic = null;
         this.rebuild();
@@ -182,7 +186,7 @@ export class CloudSession extends BaseSession {
   }
 
   private get isHost(): boolean {
-    return this.room !== null && this.room.hostId === this.opts.clientId;
+    return this.room !== null && this.room.hostId === this.me;
   }
 
   // ------------------------------------------------------------ 電腦對手（房主代跑）
@@ -213,7 +217,7 @@ export class CloudSession extends BaseSession {
   /** 把一步接上棋譜；被別人搶先時不覆蓋，等資料庫推新狀態過來就好 */
   private async push(move: Move, at: number): Promise<void> {
     if (!this.code) return;
-    const ok = await this.store.appendMove(this.code, at, move, this.opts.clientId);
+    const ok = await this.store.appendMove(this.code, at, move, this.me);
     if (!ok && !this.disposed) {
       this.optimistic = null;
       this.rebuild();

@@ -2,15 +2,16 @@ rules_version = '2';
 
 // 貼到 Firebase 主控台 → Firestore Database → 規則。
 //
-// 這些規則能保證的事：
-//   - 只有登入過的人（匿名登入也算）能讀寫
-//   - 棋譜只能往後加，寫下去就不能改寫
-//   - 房主不會被人偷換掉
-//   - 文件欄位與大小都受限，不能拿房間當免費硬碟
+// 身分來自匿名登入的 uid（CloudSession 用 store.identity() 取得），所以規則能驗
+// 「你真的是房主嗎」「這步真的是你下的嗎」，而不是只相信客戶端自稱的身分。
 //
-// 這些規則「不」保證棋步合法——在規則語言裡重播一整盤圍牆棋並不實際。
-// 合法性由每個客戶端重播時把關：遇到不合法的一步會停下來報錯，不會跟著算錯。
-// 所以這套適合跟朋友玩，不適合有人會認真作弊的場合。
+// 擋得住：改寫或刪掉棋譜、冒名下棋、偷換房主、非房主換盤式或重置對局、
+//         步數亂跳、塞多餘欄位、拿房間當免費硬碟。
+//
+// 擋不住：寫入一步「格式正確但規則上不合法」的棋——在規則語言裡重播一整盤
+//         圍牆棋並不實際。這種情況由每個客戶端重播時擋下：遇到不合法的一步會
+//         停下來顯示錯誤，不會跟著算出錯誤盤面。
+//         要連這個都擋，就得用自架的權威式 WebSocket 伺服器（server/）。
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
@@ -19,52 +20,56 @@ service cloud.firestore {
       return seats is list && seats.size() >= 2 && seats.size() <= 4;
     }
 
+    function validShape(data) {
+      return data.keys().hasOnly(['setupId', 'hostId', 'seats', 'moveCount', 'createdAt', 'updatedAt'])
+        && data.setupId is string && data.setupId.size() < 16
+        && data.hostId is string && data.hostId.size() < 128
+        && data.moveCount is int && data.moveCount >= 0
+        && validSeats(data.seats);
+    }
+
     match /rooms/{code} {
       allow read: if signedIn();
 
+      // 建房的人就是房主，不能替別人開房
       allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(
-             ['setupId', 'hostId', 'seats', 'moveCount', 'createdAt', 'updatedAt'])
-        && request.resource.data.setupId is string
-        && request.resource.data.setupId.size() < 16
-        && request.resource.data.hostId is string
-        && request.resource.data.hostId.size() < 64
-        && request.resource.data.moveCount == 0
-        && validSeats(request.resource.data.seats);
+        && validShape(request.resource.data)
+        && request.resource.data.hostId == request.auth.uid
+        && request.resource.data.moveCount == 0;
 
+      // 房主：盤式、座位、重新開局都能改。
+      // 其他人：只能做兩件事——認領座位，或把步數 +1（下一步棋）。
       allow update: if signedIn()
-        && request.resource.data.keys().hasOnly(
-             ['setupId', 'hostId', 'seats', 'moveCount', 'createdAt', 'updatedAt'])
-        // 房主固定，換盤式與改座位的權限由客戶端依 hostId 判斷
+        && validShape(request.resource.data)
         && request.resource.data.hostId == resource.data.hostId
-        && request.resource.data.setupId is string
-        && request.resource.data.setupId.size() < 16
-        && validSeats(request.resource.data.seats)
-        // 步數只能 +1（下一步）或歸零（重新開局），不能任意跳動
-        && (request.resource.data.moveCount == resource.data.moveCount + 1
-            || request.resource.data.moveCount == resource.data.moveCount
-            || request.resource.data.moveCount == 0);
+        && (
+             request.auth.uid == resource.data.hostId
+             || (request.resource.data.setupId == resource.data.setupId
+                 && request.resource.data.moveCount == resource.data.moveCount)
+             || (request.resource.data.setupId == resource.data.setupId
+                 && request.resource.data.seats == resource.data.seats
+                 && request.resource.data.moveCount == resource.data.moveCount + 1)
+           );
 
       allow delete: if false;
 
       match /moves/{index} {
         allow read: if signedIn();
 
-        // 棋步只能新增，不能修改——棋譜是只進不出的流水帳
+        // 棋步只能新增、不能改寫，而且不能冒用別人的名義
         allow create: if signedIn()
           && request.resource.data.keys().hasOnly(['i', 'by', 'from', 'to', 'wall'])
-          && request.resource.data.i is int
-          && request.resource.data.i >= 0
-          && request.resource.data.from is int
-          && request.resource.data.to is int
-          && request.resource.data.wall is int
-          && request.resource.data.wall >= 0
-          && request.resource.data.by is string
-          && request.resource.data.by.size() < 64;
+          && request.resource.data.by == request.auth.uid
+          && request.resource.data.i is int && request.resource.data.i >= 0
+          && request.resource.data.from is int && request.resource.data.from >= 0
+          && request.resource.data.to is int && request.resource.data.to >= 0
+          && request.resource.data.wall is int && request.resource.data.wall >= 0;
 
         allow update: if false;
-        // 重新開局要能清掉
-        allow delete: if signedIn();
+
+        // 只有房主能清棋譜（重新開局）
+        allow delete: if signedIn()
+          && get(/databases/$(database)/documents/rooms/$(code)).data.hostId == request.auth.uid;
       }
     }
   }

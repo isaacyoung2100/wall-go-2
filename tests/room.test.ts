@@ -254,3 +254,51 @@ describe('房間登記簿', () => {
     expect(() => registry.get(idle.code)).toThrow();
   });
 });
+
+describe('不讓空房燒 CPU', () => {
+  it('不給把最後一個人類座位也改成電腦', () => {
+    const room = new Room('TEST', '2p4', 'client-a');
+    const a = new FakeSocket();
+    room.attach(a.as(), 'client-a', '阿明');
+
+    room.setSeat('client-a', 1, 'ai');
+    expect(() => room.setSeat('client-a', 0, 'ai')).toThrow(RoomError);
+    expect(() => room.setSeat('client-a', 0, 'ai')).toThrow(/至少要留一個座位給人/);
+  });
+
+  it('所有人都離線後，電腦不會自己把棋下完', () => {
+    vi.useFakeTimers();
+    const room = new Room('TEST', '2p4', 'client-a');
+    const a = new FakeSocket();
+    room.attach(a.as(), 'client-a', '阿明');
+    room.setSeat('client-a', 1, 'ai');
+
+    room.play('client-a', firstLegal(room));
+    const turnsBefore = room.state.turn;
+
+    room.detach(a.as());
+    vi.advanceTimersByTime(60_000);
+
+    expect(room.state.turn).toBe(turnsBefore);
+  });
+
+  it('有人回來連上，電腦就會接著下', () => {
+    vi.useFakeTimers();
+    const room = new Room('TEST', '2p4', 'client-a');
+    const a = new FakeSocket();
+    room.attach(a.as(), 'client-a', '阿明');
+    room.setSeat('client-a', 1, 'ai');
+    room.play('client-a', firstLegal(room));
+    const turnsBefore = room.state.turn;
+
+    room.detach(a.as());
+    vi.advanceTimersByTime(10_000);
+    expect(room.state.turn).toBe(turnsBefore);
+
+    const back = new FakeSocket();
+    room.attach(back.as(), 'client-a', '阿明');
+    vi.advanceTimersByTime(5_000);
+
+    expect(room.state.turn).toBeGreaterThan(turnsBefore);
+  });
+});

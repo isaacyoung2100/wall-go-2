@@ -36,6 +36,13 @@ export interface GameState {
   owner: Int8Array;
   /** 長度 wallCount，0/1 */
   walls: Uint8Array;
+  /**
+   * 每道牆是誰蓋的，-1 為還沒蓋。
+   *
+   * 不能從 history 推算：applyMove 會跳過沒棋可下的玩家，所以第 i 步未必是
+   * 第 i % playerCount 個玩家下的。只能在蓋牆的當下記起來。
+   */
+  wallOwner: Int8Array;
   /** 輪到誰 */
   current: PlayerId;
   /** 已完成的回合數 */

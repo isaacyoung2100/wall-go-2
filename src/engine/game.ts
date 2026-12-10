@@ -40,6 +40,7 @@ export function createGame(config: GameConfig): GameState {
     config,
     owner,
     walls: new Uint8Array(geo.wallCount),
+    wallOwner: new Int8Array(geo.wallCount).fill(-1),
     current: 0,
     turn: 0,
     finished: false,
@@ -52,6 +53,7 @@ export function cloneState(state: GameState): GameState {
     config: state.config,
     owner: state.owner.slice(),
     walls: state.walls.slice(),
+    wallOwner: state.wallOwner.slice(),
     current: state.current,
     turn: state.turn,
     finished: state.finished,
@@ -183,7 +185,10 @@ export function applyMove(state: GameState, move: Move): Undo {
     state.owner[move.from] = -1;
     state.owner[move.to] = player;
   }
-  if (move.wall >= 0) state.walls[move.wall] = 1;
+  if (move.wall >= 0) {
+    state.walls[move.wall] = 1;
+    state.wallOwner[move.wall] = player;
+  }
 
   state.turn++;
   state.history.push(move);
@@ -208,7 +213,10 @@ export function applyMove(state: GameState, move: Move): Undo {
 
 export function undoMove(state: GameState, undo: Undo): void {
   const { move } = undo;
-  if (move.wall >= 0) state.walls[move.wall] = 0;
+  if (move.wall >= 0) {
+    state.walls[move.wall] = 0;
+    state.wallOwner[move.wall] = -1;
+  }
   if (move.to !== move.from) {
     const player = state.owner[move.to];
     state.owner[move.to] = -1;

@@ -114,21 +114,46 @@ function drawLastMove(ctx: CanvasRenderingContext2D, view: BoardView): void {
   ctx.setLineDash([]);
 }
 
+/**
+ * 牆用蓋牆者的顏色畫，才看得出這道牆是誰下的。
+ *
+ * 牆的作用對所有人都一樣（誰都會被擋），顏色純粹是資訊；所以底色用該玩家的色，
+ * 再壓一條白色細芯，確保在任何底色上都還是一眼看得出「這裡有牆」。
+ */
 function drawWalls(ctx: CanvasRenderingContext2D, view: BoardView, wallCount: number): void {
   const { layout: l, game } = view;
   const radius = l.wallThickness / 2;
   for (let wall = 0; wall < wallCount; wall++) {
     if (!game.walls[wall]) continue;
     const rect = wallRect(l, wall);
+    const owner = game.wallOwner[wall];
     ctx.save();
     ctx.shadowColor = COLORS.wallShadow;
     ctx.shadowBlur = 6;
     ctx.shadowOffsetY = 1;
     path(ctx, rect, radius);
-    ctx.fillStyle = COLORS.wall;
+    ctx.fillStyle = owner >= 0 ? themeOf(owner).base : COLORS.wall;
     ctx.fill();
     ctx.restore();
+
+    if (owner >= 0) {
+      const core = shorten(inset(rect, l.wallThickness * 0.3), 0.82);
+      ctx.save();
+      path(ctx, core, Math.min(radius, l.wallThickness * 0.2));
+      ctx.fillStyle = COLORS.wallCore;
+      ctx.fill();
+      ctx.restore();
+    }
   }
+}
+
+/** 把矩形的短邊往內縮，長邊不動 */
+function inset(rect: Rect, amount: number): Rect {
+  const horizontal = rect.w >= rect.h;
+  const d = Math.min(amount, (horizontal ? rect.h : rect.w) / 2 - 0.5);
+  return horizontal
+    ? { x: rect.x, y: rect.y + d, w: rect.w, h: rect.h - d * 2 }
+    : { x: rect.x + d, y: rect.y, w: rect.w - d * 2, h: rect.h };
 }
 
 /** 把牆的矩形沿長邊縮短，避免四個候選圍成一個看起來像「已經蓋好」的方框 */

@@ -25,6 +25,7 @@ import {
   wallAtSide,
   wallGeom,
   winners,
+  withMove,
 } from '../src/engine';
 import type { GameState, Move } from '../src/engine';
 
@@ -485,5 +486,57 @@ describe('完整對局', () => {
     const state = playRandom('4p2', 999);
     expect(state.walls.reduce((a: number, x: number) => a + x, 0)).toBe(state.turn);
     expect(state.history.length).toBe(state.turn);
+  });
+});
+
+describe('牆的歸屬', () => {
+  it('記下每道牆是誰蓋的，悔棋會還原', () => {
+    const state = freshGame('2p4');
+    const first = legalMoves(state)[0];
+    const mover = state.owner[first.from];
+    const undo = applyMove(state, first);
+
+    expect(state.wallOwner[first.wall]).toBe(mover);
+    expect(state.walls[first.wall]).toBe(1);
+
+    undoMove(state, undo);
+    expect(state.wallOwner[first.wall]).toBe(-1);
+    expect(state.walls[first.wall]).toBe(0);
+  });
+
+  it('沒蓋牆的位置一律是 -1', () => {
+    const state = freshGame('2p4');
+    expect([...state.wallOwner].every((v) => v === -1)).toBe(true);
+  });
+
+  it('withMove 複製出來的盤面也帶著牆的歸屬，且不共用記憶體', () => {
+    const state = freshGame('2p4');
+    const move = legalMoves(state)[0];
+    const next = withMove(state, move);
+
+    expect(next.wallOwner[move.wall]).toBe(state.owner[move.from]);
+    expect(state.wallOwner[move.wall]).toBe(-1);
+  });
+
+  it('整盤下完後，每道蓋起來的牆都有歸屬，且歸屬都是合法玩家', () => {
+    const state = freshGame('4p2');
+    let seed = 20260101;
+    const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+    while (!state.finished) {
+      const moves = legalMoves(state);
+      if (moves.length === 0) break;
+      applyMove(state, moves[Math.floor(rnd() * moves.length)]);
+    }
+    let walled = 0;
+    for (let w = 0; w < state.walls.length; w++) {
+      if (!state.walls[w]) {
+        expect(state.wallOwner[w]).toBe(-1);
+        continue;
+      }
+      walled++;
+      expect(state.wallOwner[w]).toBeGreaterThanOrEqual(0);
+      expect(state.wallOwner[w]).toBeLessThan(state.config.playerCount);
+    }
+    expect(walled).toBe(state.history.length);
   });
 });

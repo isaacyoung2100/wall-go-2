@@ -407,10 +407,18 @@ export class Controller {
 
     const theme = themeOf(game.current);
     const seat = view.seats[game.current];
-    this.el.status.innerHTML = `<span class="dot" style="background:${theme.base}"></span> ${
-      seat?.mine && view.seats.filter((x) => x.mine).length === 1 ? '輪到你' : `${this.nameOf(view, game.current)} 的回合`
-    }`;
+    const soleSeat = seat?.mine && view.seats.filter((x) => x.mine).length === 1;
+    const turnLabel = soleSeat ? '輪到你' : `${this.nameOf(view, game.current)} 的回合`;
+    this.el.status.replaceChildren(this.dot(theme.base), document.createTextNode(` ${turnLabel}`));
     this.el.hint.textContent = this.hintFor(view, seat?.kind);
+  }
+
+  /** 玩家顏色的小圓點。名字一律走 textContent，絕不進 innerHTML */
+  private dot(color: string): HTMLSpanElement {
+    const el = document.createElement('span');
+    el.className = 'dot';
+    el.style.background = color;
+    return el;
   }
 
   /**
@@ -450,12 +458,24 @@ export class Controller {
       const row = document.createElement('div');
       row.className = 'score-row';
       if (index === view.game.current && !view.game.finished) row.classList.add('active');
-      row.innerHTML = `
-        <span class="dot" style="background:${theme.base}"></span>
-        <span class="who">${this.nameOf(view, index)}<small>${this.seatBadge(seat.kind, seat.difficulty)}</small></span>
-        <span class="num" title="已經封閉、不會再變的領地">${scores[index] ?? 0}</span>
-        <span class="est" title="依目前距離推估的最終領地">~${est[index] ?? 0}</span>
-      `;
+      const who = document.createElement('span');
+      who.className = 'who';
+      who.textContent = this.nameOf(view, index);
+      const badge = document.createElement('small');
+      badge.textContent = this.seatBadge(seat.kind, seat.difficulty);
+      who.append(badge);
+
+      const num = document.createElement('span');
+      num.className = 'num';
+      num.title = '已經封閉、不會再變的領地';
+      num.textContent = String(scores[index] ?? 0);
+
+      const guess = document.createElement('span');
+      guess.className = 'est';
+      guess.title = '依目前距離推估的最終領地';
+      guess.textContent = `~${est[index] ?? 0}`;
+
+      row.replaceChildren(this.dot(theme.base), who, num, guess);
       this.el.scores.append(row);
     });
   }
@@ -548,16 +568,29 @@ export class Controller {
     this.el.status.textContent = headline;
     this.el.hint.textContent = `共 ${game.turn} 回合 · 中立 ${neutral} 格`;
     this.el.result.classList.remove('hidden');
-    this.el.result.innerHTML = `
-      <div class="result-card">
-        <h2>${headline}</h2>
-        <div class="result-scores">${scores
-          .map((s, p) => `<span style="color:${themeOf(p).base}">${themeOf(p).name} ${s}</span>`)
-          .join('')}</div>
-        <button type="button" id="resultNew">再來一局</button>
-      </div>
-    `;
-    document.getElementById('resultNew')?.addEventListener('click', () => this.session.reset());
+    const card = document.createElement('div');
+    card.className = 'result-card';
+
+    const title = document.createElement('h2');
+    title.textContent = headline;
+
+    const line = document.createElement('div');
+    line.className = 'result-scores';
+    scores.forEach((value, player) => {
+      const span = document.createElement('span');
+      span.style.color = themeOf(player).base;
+      span.textContent = `${themeOf(player).name} ${value}`;
+      line.append(span);
+    });
+
+    const again = document.createElement('button');
+    again.type = 'button';
+    again.id = 'resultNew';
+    again.textContent = '再來一局';
+    again.addEventListener('click', () => this.session.reset());
+
+    card.append(title, line, again);
+    this.el.result.replaceChildren(card);
   }
 }
 

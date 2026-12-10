@@ -109,6 +109,8 @@ export class Room {
   detach(socket: WebSocket): void {
     this.sockets.delete(socket);
     this.lastActivity = Date.now();
+    // 最後一個人離開就把排好的 AI 停掉，別讓空房自己把棋下完
+    if (!this.watched) this.cancelAi();
     this.broadcast('sync');
   }
 
@@ -168,6 +170,10 @@ export class Room {
     this.requireHost(clientId);
     if (this.state.turn > 0) throw new RoomError('game-started', '對局已經開始，不能改座位');
     if (seat < 0 || seat >= this.seatKind.length) throw new RoomError('bad-seat', '沒有這個座位');
+    // 全部都是電腦的房間沒有人在玩，只會讓伺服器自己跟自己下完一整盤
+    if (kind === 'ai' && this.seatKind.every((k, i) => i === seat || k === 'ai')) {
+      throw new RoomError('all-ai', '至少要留一個座位給人');
+    }
     const owner = this.seatOwner[seat];
     if (owner && owner !== clientId && this.connectedClients().has(owner)) {
       throw new RoomError('seat-taken', '這個座位已經有人了');
@@ -188,14 +194,25 @@ export class Room {
     }
   }
 
+  /**
+   * 房裡還有沒有人在看。
+   *
+   * 沒有人連著就不該繼續跑 AI：對局最多 84 回合、困難難度每步要算 ~170ms，
+   * 空房自己下完等於白燒 CPU，而且開一堆這種房就能把伺服器拖垮。
+   * 有人重新連上時 attach() 會再呼叫 scheduleAi，所以對局不會卡住。
+   */
+  private get watched(): boolean {
+    return this.sockets.size > 0;
+  }
+
   private scheduleAi(): void {
     this.cancelAi();
-    if (!this.ready || this.state.finished) return;
+    if (!this.ready || this.state.finished || !this.watched) return;
     if (this.seatKind[this.state.current] !== 'ai') return;
 
     this.aiTimer = setTimeout(() => {
       this.aiTimer = null;
-      if (!this.ready || this.state.finished) return;
+      if (!this.ready || this.state.finished || !this.watched) return;
       if (this.seatKind[this.state.current] !== 'ai') return;
       const result = chooseMove(this.state, { profile: AI_PROFILES[this.seatDifficulty[this.state.current]] });
       if (!result) return;

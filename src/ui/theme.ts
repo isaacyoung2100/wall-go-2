@@ -19,6 +19,8 @@ export const COLORS = {
 
   cellLine: 'rgba(255,255,255,0.05)',
   wall: '#f1f5f9',
+  /** 彩色牆中間那條白芯，確保任何底色上都看得出有牆 */
+  wallCore: 'rgba(255,255,255,0.80)',
   wallShadow: 'rgba(0,0,0,0.45)',
 
 

@@ -59,6 +59,7 @@ export class FirestoreStore implements RoomStore {
   private readyPromise: Promise<void> | null = null;
   private fs: Any = null;
   private db: Any = null;
+  private uid = '';
 
   constructor(private readonly config: FirebaseConfig) {}
 
@@ -78,7 +79,8 @@ export class FirestoreStore implements RoomStore {
         auth.connectAuthEmulator(authInstance, `http://${host}:9099`, { disableWarnings: true });
         firestore.connectFirestoreEmulator(db, host, 8080);
       }
-      await auth.signInAnonymously(authInstance);
+      const cred = await auth.signInAnonymously(authInstance);
+      this.uid = cred.user.uid;
       this.fs = firestore;
       this.db = db;
     })();
@@ -91,6 +93,12 @@ export class FirestoreStore implements RoomStore {
 
   private movesRef(code: string): Any {
     return this.fs.collection(this.db, 'rooms', safeCode(code), 'moves');
+  }
+
+  /** 匿名登入的 uid；規則用它驗身分，所以房主與棋步作者都存這個值 */
+  async identity(): Promise<string> {
+    await this.ready();
+    return this.uid;
   }
 
   async createRoom(code: string, room: RoomDoc): Promise<boolean> {

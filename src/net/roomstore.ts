@@ -30,6 +30,14 @@ export interface MoveDoc extends Move {
 }
 
 export interface RoomStore {
+  /**
+   * 這個客戶端在後端眼中的身分。
+   *
+   * Firestore 版回傳匿名登入的 uid，權限規則才有辦法驗「你真的是房主嗎」、
+   * 「這步真的是你下的嗎」。沒實作的 store（試玩、測試）就沿用呼叫端給的 clientId。
+   */
+  identity?(): Promise<string>;
+
   /** 建房；房號已被用掉時回傳 false，呼叫端換一個房號再試 */
   createRoom(code: string, room: RoomDoc): Promise<boolean>;
   getRoom(code: string): Promise<RoomDoc | null>;
