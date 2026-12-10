@@ -4,7 +4,7 @@ import { AI_PROFILES, chooseMove } from '../src/ai/index';
 import type { Difficulty } from '../src/ai/index';
 
 for (const diff of ['easy', 'normal', 'hard'] as Difficulty[]) {
-  for (const setupId of ['2p4', '4p2']) {
+  for (const setupId of (process.env.SETUPS ?? '2p-ii,3p-ii,2p4,4p2').split(',')) {
     const state = createGame(setupById(setupId).config);
     const times: number[] = [];
     while (!state.finished) {

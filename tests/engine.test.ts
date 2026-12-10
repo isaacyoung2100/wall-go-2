@@ -1199,3 +1199,83 @@ describe('II 三人局 · 破牆', () => {
     expect(breaksLeft(state, 0)).toBe(1);
   });
 });
+
+describe('II · 破牆的邊界情況', () => {
+  /**
+   * 破掉一道牆之後，落點就在缺口旁邊，所以那道牆也是合法的蓋牆面——
+   * 可以穿過去再把同一道牆蓋回來（戰術上是「出了這塊地再把門關上」）。
+   *
+   * 這是 apply/undo 最刁鑽的路徑：同一個牆編號先被清掉又被設起來。
+   * AI 搜尋每秒會跑上萬次 apply/undo，順序寫反就會把盤面愈還原愈歪。
+   */
+  it('破完可以把同一道牆蓋回去，牆數與破牆次數都要算對，悔棋也要還原', () => {
+    const state = sandboxBreak([
+      [3, 3, 0, SQUARE],
+      [0, 0, 1, SQUARE],
+      [6, 6, 2, SQUARE],
+    ]);
+    const wEast = wallAtSide(S, at(3, 3), DIR_E);
+    state.walls[wEast] = 1;
+    state.wallOwner[wEast] = 2;
+
+    // 往東破牆走到 (4,3)，再把剛破掉的那道（也就是 (4,3) 的西側）蓋回去
+    const move: Move = { from: at(3, 3), to: at(4, 3), wall: wEast, brk: wEast };
+    expect(isLegalMove(state, move)).toBe(true);
+
+    const beforeWalls = state.wallsUsed[0];
+    const undo = applyMove(state, move);
+
+    // 牆還在，但現在是破牆者自己蓋的
+    expect(state.walls[wEast]).toBe(1);
+    expect(state.wallOwner[wEast]).toBe(0);
+    expect(state.wallsUsed[0]).toBe(beforeWalls + 1);
+    expect(breaksLeft(state, 0)).toBe(0);
+    expect(state.owner[at(4, 3)]).toBe(0);
+    expect(state.owner[at(3, 3)]).toBe(-1);
+
+    undoMove(state, undo);
+    expect(state.walls[wEast]).toBe(1);
+    expect(state.wallOwner[wEast]).toBe(2);
+    expect(state.wallsUsed[0]).toBe(beforeWalls);
+    expect(breaksLeft(state, 0)).toBe(1);
+    expect(state.owner[at(3, 3)]).toBe(0);
+    expect(state.owner[at(4, 3)]).toBe(-1);
+  });
+
+  it('不能破掉沒有擋住這一步的牆', () => {
+    const state = sandboxBreak([
+      [3, 3, 0, SQUARE],
+      [0, 0, 1, SQUARE],
+      [6, 6, 2, SQUARE],
+    ]);
+    // 這道牆在棋盤另一頭，跟這一步完全無關
+    const far = wallAtSide(S, at(1, 5), DIR_E);
+    state.walls[far] = 1;
+    state.wallOwner[far] = 1;
+
+    const to = at(4, 3);
+    const move: Move = { from: at(3, 3), to, wall: legalWalls(state, to)[0], brk: far };
+    expect(isLegalMove(state, move)).toBe(false);
+    expect(breakableReach(state, at(3, 3)).has(far)).toBe(false);
+  });
+
+  it('破牆之後整局都不能再破，連被圍死也一樣', () => {
+    const state = sandboxBreak([
+      [3, 3, 0, SQUARE],
+      [0, 0, 1, SQUARE],
+      [6, 6, 2, SQUARE],
+    ]);
+    state.breaksUsed[0] = 1;
+    // 把 (3,3) 四面圍死
+    for (const dir of [DIR_N, DIR_E, DIR_S, DIR_W]) {
+      const w = wallAtSide(S, at(3, 3), dir);
+      if (w >= 0) {
+        state.walls[w] = 1;
+        state.wallOwner[w] = 1;
+      }
+    }
+    expect(breakableReach(state, at(3, 3)).size).toBe(0);
+    expect(reachable(state, at(3, 3))).toHaveLength(0);
+    expect(hasLegalMove(state, 0)).toBe(false);
+  });
+});

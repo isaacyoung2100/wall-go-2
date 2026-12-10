@@ -302,6 +302,7 @@ npx tsx scripts/verify3p.ts # 用較大樣本複驗三人開局候選
 npx tsx scripts/setups-check.ts # 列出每種盤式的開局勢力分配
 npx tsx scripts/verify-draft.ts  # 比較布子輪序的公平性（含不布子的對照組）
 npx tsx scripts/seat-balance.ts  # 各盤式的座位勝率，規則改動後的回歸檢查
+npx tsx scripts/break-usage.ts   # 破牆在實戰中的使用率（規則寫對但沒人用等於沒做）
 ```
 
 ### 座位公平性的複驗
