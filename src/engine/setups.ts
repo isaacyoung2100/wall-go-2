@@ -85,6 +85,8 @@ interface MakeOptions {
   startKinds?: PieceKind[][];
   /** <= 0 表示不限牆數 */
   wallBudget?: number;
+  /** 每人整局可破牆次數，預設 0 */
+  breakBudget?: number;
   /** 原版可以原地不動只蓋牆；II 的兩種棋子都不行 */
   allowStay?: boolean;
   isSequel?: boolean;
@@ -134,6 +136,7 @@ function make(id: string, label: string, startPositions: number[][], opts: MakeO
       draftOrder,
       ...(opts.draftKinds ? { draftKinds: opts.draftKinds } : {}),
       wallBudget: opts.wallBudget ?? WALL_BUDGET,
+      breakBudget: opts.breakBudget ?? 0,
     },
   };
 }
@@ -159,6 +162,7 @@ export const SETUPS: SetupInfo[] = [
   }),
   make('3p-ii', 'II · 三人 · 各 1 方 1 圓', [[], [], []], {
     ...sequel,
+    breakBudget: 1,
     draftOrder: SNAKE_3P,
     draftKinds: TRI_II_KINDS,
   }),

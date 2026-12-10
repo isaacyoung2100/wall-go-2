@@ -3,49 +3,61 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-    <title>圍牆棋 Wall Go</title>
+    <title>圍牆棋 Wall Go II</title>
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
-    <div class="app">
+    <div class="app" id="app">
       <header class="topbar">
         <div class="brand">
           <span class="mark"></span>
           <div>
-            <h1>圍牆棋</h1>
+            <h1>圍牆棋 <span class="brand-tag">II</span></h1>
             <p>移動一步，蓋一道牆，把地圈起來</p>
           </div>
         </div>
-        <div class="status-box">
-          <div class="status" id="status"></div>
-          <div class="hint" id="hint"></div>
+        <div class="turn-banner" id="turnBanner">
+          <div class="turn-main">
+            <div class="status" id="status"></div>
+            <div class="hint" id="hint"></div>
+          </div>
+          <button type="button" id="breakWall" class="break-btn hidden" aria-pressed="false"></button>
         </div>
       </header>
 
       <main class="layout">
-        <section class="board-wrap" id="boardWrap">
-          <canvas id="board"></canvas>
-          <div class="result hidden" id="result"></div>
+        <section class="board-stage">
+          <div class="board-wrap" id="boardWrap">
+            <canvas id="board"></canvas>
+            <div class="result hidden" id="result"></div>
+          </div>
         </section>
 
         <aside class="panel">
-          <div class="card">
-            <h2>領地</h2>
+          <div class="card card-primary">
+            <div class="card-head">
+              <h2>領地</h2>
+              <span class="turn-counter" id="turnCounter"></span>
+            </div>
+            <div class="territory-bar" id="territoryBar" aria-hidden="true"></div>
             <div class="scores" id="scores"></div>
             <p class="legend">左邊是<b>已封閉、不會再變</b>的領地，右邊 <span class="est">~</span> 是依目前距離推估的最終結果。</p>
           </div>
 
-          <div class="card">
+          <div class="card card-secondary">
             <h2>對局</h2>
             <div class="modes">
               <button type="button" id="modeLocal" class="mode active">同一台裝置</button>
               <button type="button" id="modeOnline" class="mode">線上對戰</button>
             </div>
-            <label class="field" id="setupField">
-              <span>盤式</span>
-              <select id="setup"></select>
-            </label>
-            <div class="seats" id="seats"></div>
+
+            <div class="setup-picker" id="setupPicker"></div>
+
+            <div class="seats-section">
+              <div class="subhead">座位</div>
+              <div class="seats" id="seats"></div>
+            </div>
+
             <div class="buttons">
               <button type="button" id="newGame" class="primary">新局</button>
               <button type="button" id="undo">悔棋</button>
@@ -53,7 +65,7 @@
             </div>
           </div>
 
-          <div class="card hidden" id="netCard">
+          <div class="card card-secondary hidden" id="netCard">
             <h2>連線</h2>
             <div id="netIdle">
               <label class="field">
@@ -76,22 +88,23 @@
             <p class="notice hidden" id="netNotice"></p>
           </div>
 
-          <details class="card rules">
+          <details class="card card-subtle rules">
             <summary>怎麼玩</summary>
             <ol>
               <li>開場要<b>布子</b>：依蛇行順序輪流點空格放下棋子，放完才開始行棋。</li>
-              <li>輪到你時挑一枚自己的棋子移動，移動完<b>必須</b>在落點的某一邊蓋下一道牆。牆蓋了就不能拆。</li>
+              <li>輪到你時挑一枚自己的棋子移動，移動完<b>必須</b>在落點的某一邊蓋下一道牆。</li>
               <li><b>續作（II）</b>的棋子分兩種走法：<br />
-                <b>方形</b>——直線走 1 或 2 格，<b>不能轉彎</b>，走兩格時中間那格必須是空的。<br />
-                <b>圓形</b>——走一格，然後可以選擇<b>左轉或右轉再走一格</b>，所以走得到斜角、但走不到直線兩格。<br />
-                兩種都<b>不能原地不動</b>。
+                <b>方形 ▢</b>——直線走 1 或 2 格，<b>不能轉彎</b>，走兩格時中間那格必須是空的。<br />
+                <b>圓形 ●</b>——走一格，然後可以選擇<b>左轉或右轉再走一格</b>，所以走得到斜角、但走不到直線兩格。<br />
+                兩種都<b>不能原地不動</b>，且不設牆數上限。
               </li>
+              <li><b>II 三人局專屬「破牆」</b>：每人整局有 <b>1 次</b>破牆機會。按下「⚡ 破牆」後，只能破掉<b>擋住你這一步路徑的那道牆</b>，棋子必須從破開的缺口走過去；破掉的牆永久移除，走完這回合照常要蓋一道新牆。</li>
               <li><b>原版</b>的棋子沒有種類之分：移動 <b>0 到 2 格</b>（可轉彎、可原地不動只蓋牆），但每人整局只有 <b>20 道牆</b>，牆用完就不能再出手。</li>
               <li>當所有棋子都被牆分隔開、或所有人的牆都用完時，對局結束。</li>
               <li>你獨佔的封閉區域格數就是分數，最多者勝。沒有棋子的區域、以及還有兩方棋子共存的區域，都不算分。</li>
               <li>同分時先比<b>最大的單一領地</b>，還是一樣才是平手。</li>
             </ol>
-            <p class="small">點自己的棋子選取；再點一次同一枚棋子＝原地不動。按 Esc 取消，按 U 悔棋。</p>
+            <p class="small">點自己的棋子選取；原版再點一次同一枚棋子＝原地不動。按 Esc 取消，按 U 悔棋。</p>
           </details>
         </aside>
       </main>

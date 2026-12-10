@@ -142,7 +142,9 @@ export class CloudSession extends BaseSession {
     this.unsubs.push(
       this.store.watchMoves(code, (moves: MoveDoc[]) => {
         if (this.disposed) return;
-        this.serverMoves = moves.map((m) => ({ from: m.from, to: m.to, wall: m.wall }));
+        this.serverMoves = moves.map((m) =>
+          m.brk !== undefined ? { from: m.from, to: m.to, wall: m.wall, brk: m.brk } : { from: m.from, to: m.to, wall: m.wall },
+        );
         // 資料庫是權威的，樂觀套用的那一步到此功成身退
         this.optimistic = null;
         this.rebuild();

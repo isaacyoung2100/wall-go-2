@@ -4,10 +4,13 @@ import {
   NO_WALL,
   SQUARE,
   SETUPS,
+  breakableReach,
+  breaksLeft,
   components,
   draftingNow,
   isTerminal,
   legalWalls,
+  pawnsOf,
   reachable,
   score,
   wallsLeft,
@@ -24,17 +27,22 @@ import { lastMoveOf } from '../session/types';
 import { themeOf } from './theme';
 import type { BoardLayout } from './layout';
 import { cellAtPoint, computeLayout, wallAtPoint } from './layout';
-import { draw } from './render';
-import type { BoardView } from './render';
+import { MOVE_ANIM_DURATION_MS, draw } from './render';
+import type { BoardView, MoveAnimation } from './render';
+import { mountSetupCards } from './setup-cards';
+import type { SetupPickerHandle } from './setup-cards';
 
 interface Elements {
+  app: HTMLElement;
   canvas: HTMLCanvasElement;
   boardWrap: HTMLElement;
   status: HTMLElement;
   hint: HTMLElement;
+  breakWall: HTMLButtonElement;
+  turnCounter: HTMLElement;
+  territoryBar: HTMLElement;
   scores: HTMLElement;
-  setup: HTMLSelectElement;
-  setupField: HTMLElement;
+  setupPicker: HTMLElement;
   seats: HTMLElement;
   newGame: HTMLButtonElement;
   undo: HTMLButtonElement;
@@ -56,9 +64,17 @@ interface Elements {
   netNotice: HTMLElement;
 }
 
+interface ActiveAnim {
+  move: Move;
+  startedAt: number;
+  mover: number;
+  placed: boolean;
+}
+
 export class Controller {
   private readonly el: Elements;
   private readonly ctx: CanvasRenderingContext2D;
+  private readonly setupPicker: SetupPickerHandle;
 
   private session!: Session;
   private layout: BoardLayout;
@@ -66,15 +82,20 @@ export class Controller {
 
   private selected: Cell | null = null;
   private pendingTo: Cell | null = null;
+  private breakMode = false;
+  private pendingBreak: WallId | null = null;
   private reachCells: Cell[] = [];
   private wallChoices: WallId[] = [];
+  private breakWallChoices: WallId[] = [];
   private hoverCell = -1;
   private hoverWall = -1;
+  private hoverBreakWall = -1;
   private showInfluence = true;
   private raf: number | null = null;
   private seenTurn = -1;
   private seenMode = '';
   private seatSignature = '';
+  private activeAnim: ActiveAnim | null = null;
   /**
    * 使用者選的分頁。刻意跟 session 的 mode 分開：按下「線上對戰」到真的進房之間，
    * session 仍然是本機的，若用 session.mode 推導分頁狀態就會切過去切不回來。
@@ -88,7 +109,12 @@ export class Controller {
     this.ctx = ctx;
     this.layout = computeLayout(7, 640);
 
-    this.buildSetupOptions();
+    this.setupPicker = mountSetupCards(el.setupPicker, this.setupId, (id) => {
+      if (id === this.setupId && this.session.view().setupId === id) return;
+      this.setupId = id;
+      this.session.setSetup(id);
+    });
+
     this.wireEvents();
     this.el.playerName.value = loadPlayerName();
 
@@ -107,6 +133,7 @@ export class Controller {
     this.session?.dispose();
     this.session = session;
     this.clearSelection();
+    this.activeAnim = null;
     this.seenTurn = -1;
     this.seatSignature = '';
     session.onChange(() => this.onSessionChange());
@@ -132,8 +159,18 @@ export class Controller {
 
   private onSessionChange(): void {
     const view = this.session.view();
-    // 盤面被換掉（對手出手、伺服器同步、新局）就取消手上的選取
     if (view.game.turn !== this.seenTurn || view.mode !== this.seenMode) {
+      // 往前推進一步時播放落子／破牆／蓋牆動畫，避免對手下完沒注意到
+      if (view.mode === this.seenMode && this.seenTurn >= 0 && view.game.turn === this.seenTurn + 1) {
+        const last = lastMoveOf(view.game);
+        if (last) {
+          const placed = view.game.turn <= view.game.config.draftOrder.length;
+          const mover = view.game.owner[last.to] >= 0 ? view.game.owner[last.to] : 0;
+          this.activeAnim = { move: last, startedAt: performance.now(), mover, placed };
+        }
+      } else {
+        this.activeAnim = null;
+      }
       this.clearSelection();
       this.seenTurn = view.game.turn;
       this.seenMode = view.mode;
@@ -143,17 +180,13 @@ export class Controller {
 
   // ------------------------------------------------------------ 初始化
 
-  private buildSetupOptions(): void {
-    this.el.setup.innerHTML = SETUPS.map((s) => `<option value="${s.id}">${s.label}</option>`).join('');
-    this.el.setup.value = this.setupId;
-  }
-
   private wireEvents(): void {
     const { canvas } = this.el;
     canvas.addEventListener('pointermove', (ev) => this.onPointerMove(ev));
     canvas.addEventListener('pointerleave', () => {
       this.hoverCell = -1;
       this.hoverWall = -1;
+      this.hoverBreakWall = -1;
       this.render();
     });
     canvas.addEventListener('pointerdown', (ev) => {
@@ -161,10 +194,7 @@ export class Controller {
       this.onPointerDown(ev);
     });
 
-    this.el.setup.addEventListener('change', () => {
-      this.setupId = this.el.setup.value;
-      this.session.setSetup(this.setupId);
-    });
+    this.el.breakWall.addEventListener('click', () => this.toggleBreakMode());
     this.el.newGame.addEventListener('click', () => this.session.reset());
     this.el.undo.addEventListener('click', () => this.session.undo());
     this.el.influence.addEventListener('click', () => {
@@ -211,7 +241,8 @@ export class Controller {
       if ((ev.key === 'u' || ev.key === 'U') && document.activeElement?.tagName !== 'INPUT') this.session.undo();
     });
 
-    new ResizeObserver(() => this.resize()).observe(this.el.boardWrap);
+    new ResizeObserver(() => this.resize()).observe(this.el.boardWrap.parentElement ?? this.el.boardWrap);
+    window.addEventListener('resize', () => this.resize());
   }
 
   private async copyInvite(): Promise<void> {
@@ -237,11 +268,9 @@ export class Controller {
   private resize(): void {
     const view = this.session?.view();
     const size = view?.game.config.size ?? 7;
-    // 寬螢幕時棋盤要跟右側面板並排，所以也受視窗高度限制；
-    // 窄螢幕是單欄排版，棋盤只看寬度，讓頁面自然往下捲就好。
-    const wide = window.innerWidth >= 900;
-    const heightCap = wide ? window.innerHeight - 170 : Number.POSITIVE_INFINITY;
-    const available = Math.min(this.el.boardWrap.clientWidth || 640, heightCap, 720);
+    const wide = window.innerWidth >= 960;
+    const heightCap = wide ? window.innerHeight - 175 : Number.POSITIVE_INFINITY;
+    const available = Math.min((this.el.boardWrap.parentElement?.clientWidth || 640) - 24, heightCap, 700);
     this.layout = computeLayout(size, Math.max(280, available));
     const dpr = window.devicePixelRatio || 1;
     const { canvas } = this.el;
@@ -271,13 +300,67 @@ export class Controller {
     return !!seat?.mine && !view.thinking;
   }
 
+  private canBreakNow(): boolean {
+    if (!this.myTurn) return false;
+    const game = this.game;
+    if (draftingNow(game)) return false;
+    return breaksLeft(game, game.current) > 0;
+  }
+
+  private toggleBreakMode(): void {
+    if (!this.canBreakNow()) return;
+    this.breakMode = !this.breakMode;
+    this.pendingBreak = null;
+    this.pendingTo = null;
+    this.wallChoices = [];
+
+    if (this.breakMode) {
+      if (this.selected !== null) {
+        this.loadBreakWallsFor(this.selected);
+      } else {
+        this.loadAllBreakWalls();
+      }
+    } else {
+      this.breakWallChoices = [];
+      this.hoverBreakWall = -1;
+      if (this.selected !== null) {
+        this.reachCells = reachable(this.game, this.selected);
+      } else {
+        this.reachCells = [];
+      }
+    }
+    this.refresh();
+  }
+
+  private loadBreakWallsFor(cell: Cell): void {
+    const map = breakableReach(this.game, cell);
+    this.breakWallChoices = [...map.keys()];
+    this.reachCells = [];
+  }
+
+  private loadAllBreakWalls(): void {
+    const seen = new Set<WallId>();
+    for (const pawn of pawnsOf(this.game, this.game.current)) {
+      for (const wall of breakableReach(this.game, pawn).keys()) seen.add(wall);
+    }
+    this.breakWallChoices = [...seen];
+    this.reachCells = [];
+  }
+
   private onPointerMove(ev: PointerEvent): void {
     const { x, y } = this.pointerPos(ev);
     const prevCell = this.hoverCell;
     const prevWall = this.hoverWall;
+    const prevBreak = this.hoverBreakWall;
     this.hoverWall = this.wallChoices.length > 0 ? wallAtPoint(this.layout, this.wallChoices, x, y) : -1;
-    this.hoverCell = this.hoverWall >= 0 ? -1 : cellAtPoint(this.layout, x, y);
-    if (this.hoverCell !== prevCell || this.hoverWall !== prevWall) this.render();
+    this.hoverBreakWall =
+      this.pendingTo === null && this.breakWallChoices.length > 0
+        ? wallAtPoint(this.layout, this.breakWallChoices, x, y)
+        : -1;
+    this.hoverCell = this.hoverWall >= 0 || this.hoverBreakWall >= 0 ? -1 : cellAtPoint(this.layout, x, y);
+    if (this.hoverCell !== prevCell || this.hoverWall !== prevWall || this.hoverBreakWall !== prevBreak) {
+      this.render();
+    }
   }
 
   private onPointerDown(ev: PointerEvent): void {
@@ -296,7 +379,11 @@ export class Controller {
     if (this.pendingTo !== null) {
       const wall = wallAtPoint(this.layout, this.wallChoices, x, y);
       if (wall >= 0) {
-        this.commit({ from: this.selected as Cell, to: this.pendingTo, wall });
+        const move: Move =
+          this.pendingBreak !== null
+            ? { from: this.selected as Cell, to: this.pendingTo, wall, brk: this.pendingBreak }
+            : { from: this.selected as Cell, to: this.pendingTo, wall };
+        this.commit(move);
         return;
       }
       const cell = cellAtPoint(this.layout, x, y);
@@ -307,8 +394,34 @@ export class Controller {
       return;
     }
 
+    // 破牆模式下先檢查看看是不是點到可破的擋路牆
+    if (this.breakMode && this.breakWallChoices.length > 0) {
+      const bw = wallAtPoint(this.layout, this.breakWallChoices, x, y);
+      if (bw >= 0) {
+        this.pickBreakWall(bw);
+        this.refresh();
+        return;
+      }
+    }
+
     this.handleSelection(cellAtPoint(this.layout, x, y));
     this.refresh();
+  }
+
+  private pickBreakWall(wall: WallId): void {
+    const game = this.game;
+    let pawn = this.selected;
+    if (pawn === null || !breakableReach(game, pawn).has(wall)) {
+      pawn = pawnsOf(game, game.current).find((p) => breakableReach(game, p).has(wall)) ?? null;
+    }
+    if (pawn === null) return;
+    this.selected = pawn;
+    this.pendingBreak = wall;
+    this.pendingTo = null;
+    this.wallChoices = [];
+    const map = breakableReach(game, pawn);
+    this.breakWallChoices = [...map.keys()];
+    this.reachCells = map.get(wall) ?? [];
   }
 
   private handleSelection(cell: Cell): void {
@@ -318,9 +431,21 @@ export class Controller {
       return;
     }
     if (game.owner[cell] === game.current) {
-      // 再點一次同一枚棋子 = 原地不動，直接進入選牆
-      if (this.selected === cell) this.setPending(cell);
-      else this.select(cell);
+      if (this.breakMode) {
+        this.selected = cell;
+        this.pendingBreak = null;
+        this.pendingTo = null;
+        this.wallChoices = [];
+        this.loadBreakWallsFor(cell);
+        return;
+      }
+      // 原版再點一次同一枚棋子 = 原地不動，直接進入選牆；II 不允許原地不動
+      if (this.selected === cell) {
+        if (game.config.allowStay) this.setPending(cell);
+        else this.clearSelection();
+      } else {
+        this.select(cell);
+      }
       return;
     }
     if (this.selected !== null && this.reachCells.includes(cell)) {
@@ -333,13 +458,15 @@ export class Controller {
   private select(cell: Cell): void {
     this.selected = cell;
     this.pendingTo = null;
-    this.reachCells = reachable(this.game, cell);
+    this.pendingBreak = null;
     this.wallChoices = [];
+    this.breakWallChoices = [];
+    this.reachCells = reachable(this.game, cell);
   }
 
   private setPending(cell: Cell): void {
     this.pendingTo = cell;
-    this.wallChoices = legalWalls(this.game, cell);
+    this.wallChoices = legalWalls(this.game, cell, this.pendingBreak ?? NO_WALL);
     this.reachCells = [];
     if (this.wallChoices.length === 0) this.clearSelection();
   }
@@ -347,9 +474,13 @@ export class Controller {
   private clearSelection(): void {
     this.selected = null;
     this.pendingTo = null;
+    this.breakMode = false;
+    this.pendingBreak = null;
     this.reachCells = [];
     this.wallChoices = [];
+    this.breakWallChoices = [];
     this.hoverWall = -1;
+    this.hoverBreakWall = -1;
   }
 
   private commit(move: Move): void {
@@ -380,6 +511,9 @@ export class Controller {
       for (let i = 0; i < game.owner.length; i++) if (game.owner[i] === -1) cells.push(i);
       this.reachCells = cells;
       this.wallChoices = [];
+      this.breakWallChoices = [];
+      this.breakMode = false;
+      this.pendingBreak = null;
       this.selected = null;
       this.pendingTo = null;
     } else if (draftingNow(game)) {
@@ -390,27 +524,48 @@ export class Controller {
   private render(): void {
     if (!this.session) return;
     const game = this.game;
+    const now = performance.now();
+    let moveAnim: MoveAnimation | null = null;
+    if (this.activeAnim) {
+      const elapsedMs = now - this.activeAnim.startedAt;
+      if (elapsedMs < MOVE_ANIM_DURATION_MS) {
+        moveAnim = {
+          move: this.activeAnim.move,
+          elapsedMs,
+          mover: this.activeAnim.mover,
+          placed: this.activeAnim.placed,
+        };
+      } else {
+        this.activeAnim = null;
+      }
+    }
+
     const { compOf, list } = components(game);
     const view: BoardView = {
       game,
       layout: this.layout,
       selected: this.selected,
       pendingTo: this.pendingTo,
+      pendingBreak: this.pendingBreak,
       reachable: this.reachCells,
       wallChoices: this.wallChoices,
+      breakWallChoices: this.breakWallChoices,
       hoverCell: this.hoverCell,
       hoverWall: this.hoverWall,
+      hoverBreakWall: this.hoverBreakWall,
       showInfluence: this.showInfluence,
       lastMove: lastMoveOf(game),
+      moveAnim,
       compOf,
       compOwners: list.map((c) => c.owners),
       influence: influenceMap(game),
-      pulse: performance.now(),
+      pulse: now,
     };
     draw(this.ctx, view);
 
-    // 只有在等玩家選牆時才持續重繪，讓候選位置有呼吸般的提示
-    if (this.wallChoices.length > 0 && this.raf === null) {
+    const needsLoop =
+      this.wallChoices.length > 0 || this.breakWallChoices.length > 0 || moveAnim !== null;
+    if (needsLoop && this.raf === null) {
       this.raf = window.requestAnimationFrame(() => {
         this.raf = null;
         this.render();
@@ -428,17 +583,25 @@ export class Controller {
     const game = view.game;
     const breakdown = score(game);
     const est = estimate(game, new Array<number>(game.config.playerCount).fill(0));
+    const activeTheme = themeOf(game.current);
+
+    this.el.app.style.setProperty('--turn-color', game.finished ? '#94a3b8' : activeTheme.base);
 
     this.refreshModeButtons();
+    this.renderTerritoryBar(game, breakdown.scores, est);
     this.renderScores(view, breakdown.scores, est);
     this.renderSeats(view);
     this.renderNet(view);
+    this.renderBreakButton(view);
 
-    this.el.setup.value = view.setupId;
-    this.el.setup.disabled = !view.canConfigure;
-    this.el.setupField.classList.toggle('disabled', !view.canConfigure);
+    this.setupPicker.update(view.setupId, !view.canConfigure);
     this.el.newGame.disabled = view.mode === 'online' && !view.canConfigure && !game.finished;
     this.el.undo.disabled = !view.canUndo;
+    this.el.influence.classList.toggle('toggled', this.showInfluence);
+
+    this.el.turnCounter.textContent = draftingNow(game)
+      ? `布子 ${game.turn}/${game.config.draftOrder.length}`
+      : `第 ${game.turn} 回合`;
 
     if (game.finished) {
       this.renderResult(view, breakdown.scores, breakdown.neutral);
@@ -446,12 +609,68 @@ export class Controller {
     }
     this.el.result.classList.add('hidden');
 
-    const theme = themeOf(game.current);
     const seat = view.seats[game.current];
     const soleSeat = seat?.mine && view.seats.filter((x) => x.mine).length === 1;
     const turnLabel = soleSeat ? '輪到你' : `${this.nameOf(view, game.current)} 的回合`;
-    this.el.status.replaceChildren(this.dot(theme.base), document.createTextNode(` ${turnLabel}`));
+    this.el.status.replaceChildren(this.dot(activeTheme.base), document.createTextNode(` ${turnLabel}`));
     this.el.hint.textContent = this.hintFor(view, seat?.kind);
+  }
+
+  private renderBreakButton(view: SessionView): void {
+    const game = view.game;
+    const hasBreakRule = (game.config.breakBudget ?? 0) > 0;
+    this.el.breakWall.classList.toggle('hidden', !hasBreakRule);
+    if (!hasBreakRule) return;
+
+    const left = breaksLeft(game, game.current);
+    const usable = this.canBreakNow() && this.hasAnyBreakableWall(game, game.current);
+    this.el.breakWall.classList.toggle('active', this.breakMode);
+    this.el.breakWall.setAttribute('aria-pressed', String(this.breakMode));
+
+    if (game.finished) {
+      this.el.breakWall.disabled = true;
+      this.el.breakWall.textContent = '⚡ 破牆';
+      return;
+    }
+    if (draftingNow(game)) {
+      this.el.breakWall.disabled = true;
+      this.el.breakWall.textContent = `⚡ 破牆（剩 ${left}）`;
+      return;
+    }
+    if (left <= 0) {
+      this.el.breakWall.disabled = true;
+      this.el.breakWall.textContent = '⚡ 破牆已用';
+      return;
+    }
+    this.el.breakWall.disabled = !usable && !this.breakMode;
+    this.el.breakWall.textContent = this.breakMode ? '⚡ 取消破牆' : `⚡ 破牆（剩 ${left}）`;
+    this.el.breakWall.title = usable
+      ? '破掉擋住這一步路徑的牆並穿過去（每人整局一次）'
+      : '目前沒有擋路的牆可以破';
+  }
+
+  private hasAnyBreakableWall(game: GameState, player: number): boolean {
+    if (breaksLeft(game, player) <= 0) return false;
+    for (const pawn of pawnsOf(game, player)) {
+      if (breakableReach(game, pawn).size > 0) return true;
+    }
+    return false;
+  }
+
+  private renderTerritoryBar(game: GameState, scores: number[], est: number[]): void {
+    const total = game.config.size * game.config.size;
+    const nodes: HTMLElement[] = [];
+    for (let p = 0; p < game.config.playerCount; p++) {
+      const val = game.finished ? scores[p] : Math.max(scores[p], est[p]);
+      if (val <= 0) continue;
+      const seg = document.createElement('span');
+      seg.className = 'territory-seg';
+      seg.style.width = `${(val / total) * 100}%`;
+      seg.style.background = themeOf(p).base;
+      seg.style.opacity = scores[p] > 0 || game.finished ? '0.95' : '0.45';
+      nodes.push(seg);
+    }
+    this.el.territoryBar.replaceChildren(...nodes);
   }
 
   /** 玩家顏色的小圓點。名字一律走 textContent，絕不進 innerHTML */
@@ -490,44 +709,69 @@ export class Controller {
     if (draftingNow(view.game)) {
       const game = view.game;
       const mine = game.config.draftOrder.filter((p, i) => i >= game.turn && p === game.current).length;
-      // 本機多人輪流下的時候每個座位都是「我」，所以用 nameOf 才分得出是誰要放
       const who = this.nameOf(view, game.current);
       return `布子階段：點任一空格放下${kindName(game.config.draftKinds?.[game.turn])}（${who}還要放 ${mine} 枚）`;
     }
-    if (this.pendingTo !== null) return '選一道牆蓋下去（點旁邊可取消）';
+    if (this.pendingTo !== null) {
+      return this.pendingBreak !== null
+        ? '破牆後仍須蓋牆：選一道亮起的邊蓋下去（點旁邊可取消）'
+        : '選一道牆蓋下去（點旁邊可取消）';
+    }
+    if (this.breakMode) {
+      if (this.pendingBreak !== null) return '點亮起的格子穿過破開的缺口';
+      if (this.breakWallChoices.length === 0) return '這枚棋子路徑上沒有可破的牆，請改選其他棋子或取消破牆';
+      return '破牆模式：點亮起的琥珀色牆壁破開缺口';
+    }
     if (this.selected !== null) {
+      if (this.reachCells.length === 0 && this.hasAnyBreakableWall(view.game, view.game.current)) {
+        return '這枚棋子被牆圍住了 —— 可以按「⚡ 破牆」破開缺口脫困';
+      }
       const kindOfSelected = view.game.kind[this.selected];
       if (kindOfSelected === SQUARE) return '方形：直線走 1 或 2 格，不能轉彎';
       if (kindOfSelected === CIRCLE) return '圓形：走一格，可以再轉 90 度走一格';
       return '點亮起的格子移動，或再點一次棋子表示原地不動';
     }
-    return view.game.config.allowStay ? '點自己的棋子開始' : '點自己的棋子開始（這個盤式不能原地不動）';
+    return view.game.config.allowStay ? '點自己的棋子開始' : '點自己的棋子開始（不能原地不動）';
   }
 
   private renderScores(view: SessionView, scores: number[], est: number[]): void {
     this.el.scores.innerHTML = '';
+    const showBreak = (view.game.config.breakBudget ?? 0) > 0;
     view.seats.forEach((seat, index) => {
       const theme = themeOf(index);
       const row = document.createElement('div');
       row.className = 'score-row';
+      row.style.setProperty('--row-color', theme.base);
       if (index === view.game.current && !view.game.finished) row.classList.add('active');
+
       const who = document.createElement('span');
       who.className = 'who';
-      who.textContent = this.nameOf(view, index);
-      const badge = document.createElement('small');
-      badge.textContent = this.seatBadge(seat.kind, seat.difficulty);
-      who.append(badge);
+      who.append(document.createTextNode(this.nameOf(view, index)));
 
-      // 牆是有限資源，剩幾道會直接影響還能圍多少地，所以放在名字旁邊
+      const badgeText = this.seatBadge(seat.kind, seat.difficulty);
+      if (badgeText) {
+        const badge = document.createElement('small');
+        badge.textContent = badgeText;
+        who.append(badge);
+      }
+
       const left = wallsLeft(view.game, index);
       if (Number.isFinite(left)) {
         const tag = document.createElement('small');
         tag.className = 'walls-left';
-        // 牆用完的人會被跳過，直接寫出來，不然會看不懂為什麼輪不到他
         tag.title = left > 0 ? '這一方整局還能蓋幾道牆' : '牆用完了，每個回合都必須蓋一道牆，所以這一方不能再出手';
-        tag.textContent = left > 0 ? ` 牆 ${left}` : ' 牆用完';
+        tag.textContent = left > 0 ? `牆 ${left}` : '牆用完';
         if (left <= 3) tag.classList.add('low');
         who.append(tag);
+      }
+
+      if (showBreak) {
+        const bLeft = breaksLeft(view.game, index);
+        const chip = document.createElement('span');
+        chip.className = bLeft > 0 ? 'break-chip' : 'break-chip used';
+        chip.title = bLeft > 0 ? '還有 1 次破牆機會' : '破牆已使用';
+        chip.textContent = bLeft > 0 ? '⚡破牆' : '已破';
+        who.append(chip);
       }
 
       const num = document.createElement('span');
@@ -546,59 +790,104 @@ export class Controller {
   }
 
   private seatBadge(kind: string, difficulty?: Difficulty): string {
-    if (kind === 'ai') return ` 電腦·${AI_PROFILES[difficulty ?? 'normal'].label}`;
-    if (kind === 'remote') return ' 線上';
-    if (kind === 'open') return ' 空位';
+    if (kind === 'ai') return `電腦·${AI_PROFILES[difficulty ?? 'normal'].label}`;
+    if (kind === 'remote') return '線上';
+    if (kind === 'open') return '空位';
     return '';
   }
 
   private renderSeats(view: SessionView): void {
-    // 座位列含有下拉選單，每次重畫都會讓展開中的選單關掉、焦點跑掉，
-    // 所以只有在內容真的變了才重建。
     const signature = [
       view.mode,
       view.canConfigure,
-      ...view.seats.map((s) => [s.kind, s.label, s.difficulty, s.mine, s.connected].join(",")),
-    ].join("|");
+      ...view.seats.map((s) => [s.kind, s.label, s.difficulty, s.mine, s.connected].join(',')),
+    ].join('|');
     if (signature === this.seatSignature) return;
     this.seatSignature = signature;
 
-    this.el.seats.innerHTML = '';
+    this.el.seats.replaceChildren();
     view.seats.forEach((seat, index) => {
-      const row = document.createElement('div');
-      row.className = 'seat';
-      row.innerHTML = `<span class="dot" style="background:${themeOf(index).base}"></span>`;
+      const card = document.createElement('div');
+      card.className = 'seat-card';
 
+      const top = document.createElement('div');
+      top.className = 'seat-top';
+
+      const id = document.createElement('div');
+      id.className = 'seat-id';
       const name = document.createElement('span');
       name.className = 'seat-name';
-      name.textContent = seat.mine ? `${seat.label}（你）` : seat.label;
+      name.textContent = seat.mine && view.mode === 'online' ? `${seat.label}（你）` : seat.label;
       if (seat.kind === 'human' && !seat.connected) name.textContent += '（離線）';
-      row.append(name);
+      id.append(this.dot(themeOf(index).base), name);
+      top.append(id);
 
       if (view.mode === 'local') {
-        const kind = document.createElement('select');
-        kind.innerHTML = '<option value="human">玩家</option><option value="ai">電腦</option>';
-        kind.value = seat.kind === 'ai' ? 'ai' : 'human';
-        kind.addEventListener('change', () => this.session.setSeat(index, kind.value as 'human' | 'ai'));
-        row.append(kind);
-
-        const diff = document.createElement('select');
-        diff.innerHTML = Object.values(AI_PROFILES).map((p) => `<option value="${p.id}">${p.label}</option>`).join('');
-        diff.value = seat.difficulty ?? 'normal';
-        diff.disabled = seat.kind !== 'ai';
-        diff.addEventListener('change', () => this.session.setSeat(index, 'ai', diff.value as Difficulty));
-        row.append(diff);
-      } else {
-        const action = document.createElement('button');
-        action.className = 'tiny';
         const isAi = seat.kind === 'ai';
-        action.textContent = isAi ? '改回空位' : '改成電腦';
-        action.disabled = !view.canConfigure || seat.kind === 'human' || seat.kind === 'remote';
-        action.addEventListener('click', () => this.session.setSeat(index, isAi ? 'open' : 'ai'));
-        row.append(action);
+        const kindSeg = this.segmented(
+          [
+            { value: 'human', label: '玩家' },
+            { value: 'ai', label: '電腦' },
+          ],
+          isAi ? 'ai' : 'human',
+          false,
+          (v) => this.session.setSeat(index, v as 'human' | 'ai', seat.difficulty),
+        );
+        top.append(kindSeg);
+        card.append(top);
+
+        if (isAi) {
+          const diffSeg = this.segmented(
+            Object.values(AI_PROFILES).map((p) => ({ value: p.id, label: p.label })),
+            seat.difficulty ?? 'normal',
+            false,
+            (v) => this.session.setSeat(index, 'ai', v as Difficulty),
+            true,
+          );
+          card.append(diffSeg);
+        }
+      } else {
+        const occupied = seat.kind === 'human' || seat.kind === 'remote';
+        if (!occupied) {
+          const seg = this.segmented(
+            [
+              { value: 'open', label: '空位' },
+              { value: 'ai', label: '電腦' },
+            ],
+            seat.kind === 'ai' ? 'ai' : 'open',
+            !view.canConfigure,
+            (v) => this.session.setSeat(index, v as 'open' | 'ai'),
+          );
+          top.append(seg);
+        }
+        card.append(top);
       }
-      this.el.seats.append(row);
+
+      this.el.seats.append(card);
     });
+  }
+
+  private segmented(
+    options: Array<{ value: string; label: string }>,
+    current: string,
+    disabled: boolean,
+    onPick: (value: string) => void,
+    wide = false,
+  ): HTMLElement {
+    const wrap = document.createElement('div');
+    wrap.className = `seg${wide ? ' seg-wide' : ''}${disabled ? ' disabled' : ''}`;
+    for (const opt of options) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = opt.label;
+      btn.classList.toggle('active', opt.value === current);
+      btn.disabled = disabled;
+      btn.addEventListener('click', () => {
+        if (opt.value !== current) onPick(opt.value);
+      });
+      wrap.append(btn);
+    }
+    return wrap;
   }
 
   private renderNet(view: SessionView): void {
@@ -607,7 +896,6 @@ export class Controller {
       return;
     }
     if (!onlineAvailable()) {
-      // 這份前端部署在純靜態空間（例如 GitHub Pages），沒有連線伺服器可用
       this.el.netIdle.classList.add('hidden');
       this.el.netActive.classList.add('hidden');
       this.showNotice(
@@ -631,7 +919,6 @@ export class Controller {
     const names = win.map((p) => this.nameOf(view, p)).join('、');
     const headline = win.length > 1 ? `平手：${names}` : `${names} 獲勝`;
     this.el.status.textContent = headline;
-    // 收盤的理由有兩種，差很多：圍完是把地分乾淨，牆用完則會留下誰都拿不到的爭議區
     const contested = score(game).contested;
     const reason = isTerminal(game) ? '全部圍完' : '牆用完';
     this.el.hint.textContent =
@@ -671,13 +958,16 @@ export function mount(): Controller {
     return node as T;
   };
   return new Controller({
+    app: pick('app'),
     canvas: pick<HTMLCanvasElement>('board'),
     boardWrap: pick('boardWrap'),
     status: pick('status'),
     hint: pick('hint'),
+    breakWall: pick<HTMLButtonElement>('breakWall'),
+    turnCounter: pick('turnCounter'),
+    territoryBar: pick('territoryBar'),
     scores: pick('scores'),
-    setup: pick<HTMLSelectElement>('setup'),
-    setupField: pick('setupField'),
+    setupPicker: pick('setupPicker'),
     seats: pick('seats'),
     newGame: pick<HTMLButtonElement>('newGame'),
     undo: pick<HTMLButtonElement>('undo'),

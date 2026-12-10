@@ -1,5 +1,6 @@
 import type { GameState, PlayerId } from '../engine/types';
 import { DIR_COUNT, geometry } from '../engine/board';
+import { breaksLeft } from '../engine/game';
 
 const UNASSIGNED = -1;
 const TIED = -2;
@@ -185,6 +186,12 @@ export function evaluate(state: GameState, root: PlayerId, buf: number[]): numbe
       sealedInto(state, sealed);
       for (let p = 0; p < buf.length; p++) {
         buf[p] = sealed[p] + frac * (buf[p] - sealed[p]);
+      }
+    }
+    // 還沒用掉的破牆機會帶有戰術價值，避免 AI 為了一格小利就輕易浪費掉
+    if ((state.config.breakBudget ?? 0) > 0) {
+      for (let p = 0; p < buf.length; p++) {
+        if (breaksLeft(state, p) > 0) buf[p] += 1.5;
       }
     }
   }

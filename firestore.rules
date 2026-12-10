@@ -58,12 +58,15 @@ service cloud.firestore {
 
         // 棋步只能新增、不能改寫，而且不能冒用別人的名義
         allow create: if signedIn()
-          && request.resource.data.keys().hasOnly(['i', 'by', 'from', 'to', 'wall'])
+          && request.resource.data.keys().hasAll(['i', 'by', 'from', 'to', 'wall'])
+          && request.resource.data.keys().hasOnly(['i', 'by', 'from', 'to', 'wall', 'brk'])
           && request.resource.data.by == request.auth.uid
           && request.resource.data.i is int && request.resource.data.i >= 0
           && request.resource.data.from is int && request.resource.data.from >= 0
           && request.resource.data.to is int && request.resource.data.to >= 0
-          && request.resource.data.wall is int && request.resource.data.wall >= 0;
+          && request.resource.data.wall is int && request.resource.data.wall >= 0
+          && (!('brk' in request.resource.data)
+              || (request.resource.data.brk is int && request.resource.data.brk >= 0));
 
         allow update: if false;
 

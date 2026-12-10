@@ -7,6 +7,8 @@ import {
   DIR_W,
   SETUPS,
   applyMove,
+  breakableReach,
+  breaksLeft,
   cellOf,
   components,
   CIRCLE,
@@ -15,6 +17,7 @@ import {
   createGame,
   draftingNow,
   geometry,
+  hasBreak,
   hasLegalMove,
   isLegalMove,
   isTerminal,
@@ -489,14 +492,15 @@ describe('完整對局', () => {
       expect(moves.length).toBeGreaterThan(0);
       const wallsBefore = countWalls();
       const pawnsBefore = countPawns();
-      applyMove(state, moves[Math.floor(next() * moves.length)]);
+      const picked = moves[Math.floor(next() * moves.length)];
+      applyMove(state, picked);
       if (drafting) {
         // 布子只放棋、不蓋牆
         expect(countWalls()).toBe(wallsBefore);
         expect(countPawns()).toBe(pawnsBefore + 1);
       } else {
-        // 行棋每回合恰好蓋一道牆，棋子數不變
-        expect(countWalls()).toBe(wallsBefore + 1);
+        // 行棋：一般回合牆數 +1；破牆回合破一道再蓋一道，淨變化 0
+        expect(countWalls()).toBe(hasBreak(picked) ? wallsBefore : wallsBefore + 1);
         expect(countPawns()).toBe(pawnsBefore);
       }
     }
@@ -513,9 +517,10 @@ describe('完整對局', () => {
       expect(winners(state).length).toBeGreaterThan(0);
       expect(state.turn).toBeGreaterThan(0);
 
-      // 回合數的上限：布子階段 + 每人把牆用光；沒設上限時就是盤面蓋得滿為止
+      // 回合數的上限：布子階段 + 每人把牆用光（或蓋滿盤面）+ 每人破牆次數
       const { draftOrder, wallBudget, playerCount } = setup.config;
-      const wallCap = wallBudget > 0 ? playerCount * wallBudget : state.walls.length;
+      const breakCap = playerCount * (setup.config.breakBudget ?? 0);
+      const wallCap = wallBudget > 0 ? playerCount * wallBudget : state.walls.length + breakCap;
       expect(state.turn).toBeLessThanOrEqual(draftOrder.length + wallCap);
       if (wallBudget > 0) {
         for (let p = 0; p < playerCount; p++) {
@@ -761,10 +766,11 @@ describe('牆數上限', () => {
           expect(state.wallsUsed[p]).toBeLessThanOrEqual(setup.config.wallBudget);
         }
       }
-      // 盤面上的牆總數要跟各人用掉的加總一致
+      // 盤面上的牆總數要跟「各人蓋掉的牆 - 各人破掉的牆」一致
       const onBoard = state.walls.reduce((a: number, x: number) => a + x, 0);
       const claimed = Array.from(state.wallsUsed).reduce((a, x) => a + x, 0);
-      expect(onBoard).toBe(claimed);
+      const broken = Array.from(state.breaksUsed).reduce((a, x) => a + x, 0);
+      expect(onBoard).toBe(claimed - broken);
     }
   });
 });
@@ -1028,5 +1034,168 @@ describe('平手改比最大單一領地', () => {
     expect(sc.neutral).toBe(21);
     expect(largestAreas(state)[0]).toBe(largestAreas(state)[1]);
     expect(winners(state)).toEqual([0, 1]);
+  });
+});
+
+// ---------------------------------------------------------------- II 三人局破牆
+
+function sandboxBreak(pieces: Array<[number, number, number, PieceKind]>): GameState {
+  const state = createGame({
+    size: S,
+    playerCount: 3,
+    maxSteps: 2,
+    allowStay: false,
+    draftOrder: [],
+    wallBudget: 0,
+    breakBudget: 1,
+    startPositions: [[], [], []],
+  });
+  for (const [c, r, player, kind] of pieces) {
+    state.owner[at(c, r)] = player;
+    state.kind[at(c, r)] = kind;
+  }
+  return state;
+}
+
+describe('II 三人局 · 破牆', () => {
+  it('只有 II 三人局有破牆次數，其餘盤式都是 0', () => {
+    for (const setup of SETUPS) {
+      const state = createGame(setup.config);
+      const expected = setup.id === '3p-ii' ? 1 : 0;
+      for (let p = 0; p < setup.playerCount; p++) {
+        expect(breaksLeft(state, p)).toBe(expected);
+      }
+    }
+  });
+
+  it('方形破第一步的牆可停在 1 格或續走 2 格；破第二步的牆只能停在 2 格', () => {
+    const state = sandboxBreak([
+      [3, 3, 0, SQUARE],
+      [0, 0, 1, SQUARE],
+      [6, 6, 2, SQUARE],
+    ]);
+    const wEast1 = wallAtSide(S, at(3, 3), DIR_E);
+    const wNorth2 = wallAtSide(S, at(3, 2), DIR_N);
+    state.walls[wEast1] = 1;
+    state.walls[wNorth2] = 1;
+
+    const br = breakableReach(state, at(3, 3));
+    expect(sorted(br.get(wEast1) ?? [])).toEqual(cells([[4, 3], [5, 3]]));
+    expect(sorted(br.get(wNorth2) ?? [])).toEqual(cells([[3, 1]]));
+  });
+
+  it('圓形破牆同樣只能破擋路那道，並走到對應的鄰格或斜角', () => {
+    const state = sandboxBreak([
+      [3, 3, 0, CIRCLE],
+      [0, 0, 1, SQUARE],
+      [6, 6, 2, SQUARE],
+    ]);
+    const wNorth = wallAtSide(S, at(3, 3), DIR_N);
+    const wStep2 = wallAtSide(S, at(4, 3), DIR_S);
+    state.walls[wNorth] = 1;
+    state.walls[wStep2] = 1;
+
+    const br = breakableReach(state, at(3, 3));
+    // 破北牆後可走 (3,2) 以及轉彎的 (2,2)、(4,2)
+    expect(sorted(br.get(wNorth) ?? [])).toEqual(cells([[3, 2], [2, 2], [4, 2]]));
+    // 破 (4,3) 南牆可走 (4,4)
+    expect(sorted(br.get(wStep2) ?? [])).toEqual(cells([[4, 4]]));
+  });
+
+  it('不能破無關的遠方牆，也不能破了牆卻沒穿過缺口', () => {
+    const state = sandboxBreak([
+      [3, 3, 0, SQUARE],
+      [0, 0, 1, SQUARE],
+      [6, 6, 2, SQUARE],
+    ]);
+    const farWall = wallAtSide(S, at(0, 0), DIR_E);
+    const eastWall = wallAtSide(S, at(3, 3), DIR_E);
+    state.walls[farWall] = 1;
+    state.walls[eastWall] = 1;
+
+    // 破遠方的牆不合法
+    expect(isLegalMove(state, { from: at(3, 3), to: at(3, 2), wall: wallAtSide(S, at(3, 2), DIR_W), brk: farWall })).toBe(false);
+    // 破東牆卻往北走（沒穿過缺口）不合法
+    expect(isLegalMove(state, { from: at(3, 3), to: at(3, 2), wall: wallAtSide(S, at(3, 2), DIR_W), brk: eastWall })).toBe(false);
+    // 破東牆並往東走且蓋牆：合法
+    const legal: Move = { from: at(3, 3), to: at(4, 3), wall: wallAtSide(S, at(4, 3), DIR_N), brk: eastWall };
+    expect(isLegalMove(state, legal)).toBe(true);
+  });
+
+  it('破牆是永久移除、每人整局只能用一次，且悔棋完整還原（含原蓋牆者）', () => {
+    const state = sandboxBreak([
+      [3, 3, 0, SQUARE],
+      [0, 0, 1, SQUARE],
+      [6, 6, 2, SQUARE],
+    ]);
+    const wEast = wallAtSide(S, at(3, 3), DIR_E);
+    state.walls[wEast] = 1;
+    state.wallOwner[wEast] = 2;
+
+    const newWall = wallAtSide(S, at(4, 3), DIR_N);
+    const move: Move = { from: at(3, 3), to: at(4, 3), wall: newWall, brk: wEast };
+    expect(isLegalMove(state, move)).toBe(true);
+
+    const undo = applyMove(state, move);
+    expect(state.walls[wEast]).toBe(0);
+    expect(state.wallOwner[wEast]).toBe(-1);
+    expect(state.walls[newWall]).toBe(1);
+    expect(state.wallOwner[newWall]).toBe(0);
+    expect(breaksLeft(state, 0)).toBe(0);
+    // 用完後不能再破第二道牆
+    expect(breakableReach(state, at(4, 3)).size).toBe(0);
+
+    undoMove(state, undo);
+    expect(state.walls[wEast]).toBe(1);
+    expect(state.wallOwner[wEast]).toBe(2);
+    expect(state.walls[newWall]).toBe(0);
+    expect(state.wallOwner[newWall]).toBe(-1);
+    expect(breaksLeft(state, 0)).toBe(1);
+    expect(state.owner[at(3, 3)]).toBe(0);
+  });
+
+  it('被牆四面圍死的棋子，只要還有破牆機會就算有合法步可以脫困', () => {
+    const state = sandboxBreak([
+      [3, 3, 0, SQUARE],
+      [0, 0, 1, SQUARE],
+      [0, 2, 2, SQUARE],
+    ]);
+    seal(state, 3, 3, DIR_N);
+    seal(state, 3, 3, DIR_E);
+    seal(state, 3, 3, DIR_S);
+    seal(state, 3, 3, DIR_W);
+
+    expect(reachable(state, at(3, 3))).toEqual([]);
+    expect(hasLegalMove(state, 0)).toBe(true);
+    expect(legalMoves(state, 0).length).toBeGreaterThan(0);
+
+    // 破牆次數用完後才真的動不了
+    state.breaksUsed[0] = 1;
+    expect(hasLegalMove(state, 0)).toBe(false);
+    expect(legalMoves(state, 0)).toEqual([]);
+  });
+
+  it('破開牆後可以在同一條邊重新蓋牆，悔棋也能正確還原原蓋牆者', () => {
+    const state = sandboxBreak([
+      [3, 3, 0, SQUARE],
+      [0, 0, 1, SQUARE],
+      [6, 6, 2, SQUARE],
+    ]);
+    const wEast = wallAtSide(S, at(3, 3), DIR_E);
+    state.walls[wEast] = 1;
+    state.wallOwner[wEast] = 1;
+
+    const move: Move = { from: at(3, 3), to: at(4, 3), wall: wEast, brk: wEast };
+    expect(isLegalMove(state, move)).toBe(true);
+
+    const undo = applyMove(state, move);
+    expect(state.walls[wEast]).toBe(1);
+    expect(state.wallOwner[wEast]).toBe(0);
+    expect(breaksLeft(state, 0)).toBe(0);
+
+    undoMove(state, undo);
+    expect(state.walls[wEast]).toBe(1);
+    expect(state.wallOwner[wEast]).toBe(1);
+    expect(breaksLeft(state, 0)).toBe(1);
   });
 });

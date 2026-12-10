@@ -1,20 +1,34 @@
 import type { Cell, GameState, Move, WallId } from '../engine/types';
-import { CLASSIC, SQUARE, geometry } from '../engine/board';
+import { CLASSIC, NO_WALL, SQUARE, geometry } from '../engine/board';
+import { hasBreak } from '../engine/game';
 import { COLORS, themeOf } from './theme';
 import type { BoardLayout, Rect } from './layout';
 import { cellCenter, cellRect, wallRect } from './layout';
+
+export interface MoveAnimation {
+  move: Move;
+  elapsedMs: number;
+  mover: number;
+  placed: boolean;
+}
+
+export const MOVE_ANIM_DURATION_MS = 520;
 
 export interface BoardView {
   game: GameState;
   layout: BoardLayout;
   selected: Cell | null;
   pendingTo: Cell | null;
+  pendingBreak: WallId | null;
   reachable: Cell[];
   wallChoices: WallId[];
+  breakWallChoices: WallId[];
   hoverCell: Cell;
   hoverWall: WallId;
+  hoverBreakWall: WallId;
   showInfluence: boolean;
   lastMove: Move | null;
+  moveAnim: MoveAnimation | null;
   /** 每格所屬區域的 id */
   compOf: Int32Array;
   /** 每個區域內出現的擁有者 */
@@ -42,7 +56,9 @@ export function draw(ctx: CanvasRenderingContext2D, view: BoardView): void {
   drawReachable(ctx, view);
   drawLastMove(ctx, view);
   drawWalls(ctx, view, geo.wallCount);
+  drawBreakWallChoices(ctx, view);
   drawWallChoices(ctx, view);
+  drawMoveEffects(ctx, view);
   drawPawns(ctx, view, geo.cellCount);
 
   if (game.finished) drawFinishedVeil(ctx, l);
@@ -126,11 +142,28 @@ function drawWalls(ctx: CanvasRenderingContext2D, view: BoardView, wallCount: nu
   for (let wall = 0; wall < wallCount; wall++) {
     if (!game.walls[wall]) continue;
     const rect = wallRect(l, wall);
+
+    // 準備破掉的牆畫成半透明琥珀虛線框，讓人一眼看得出缺口已經打開
+    if (view.pendingBreak === wall) {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      path(ctx, rect, radius);
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+      continue;
+    }
+
     const owner = game.wallOwner[wall];
+    const isLastBuilt = view.lastMove !== null && view.lastMove.wall === wall && view.pendingTo === null;
     ctx.save();
-    ctx.shadowColor = COLORS.wallShadow;
-    ctx.shadowBlur = 6;
-    ctx.shadowOffsetY = 1;
+    ctx.shadowColor = isLastBuilt ? 'rgba(255,255,255,0.45)' : COLORS.wallShadow;
+    ctx.shadowBlur = isLastBuilt ? 10 : 6;
+    ctx.shadowOffsetY = isLastBuilt ? 0 : 1;
     path(ctx, rect, radius);
     ctx.fillStyle = owner >= 0 ? themeOf(owner).base : COLORS.wall;
     ctx.fill();
@@ -140,10 +173,118 @@ function drawWalls(ctx: CanvasRenderingContext2D, view: BoardView, wallCount: nu
       const core = shorten(inset(rect, l.wallThickness * 0.3), 0.82);
       ctx.save();
       path(ctx, core, Math.min(radius, l.wallThickness * 0.2));
-      ctx.fillStyle = COLORS.wallCore;
+      ctx.fillStyle = isLastBuilt ? '#ffffff' : COLORS.wallCore;
       ctx.fill();
       ctx.restore();
     }
+  }
+}
+
+/** 破牆模式下，把擋路且可破的既有牆標成琥珀橘色脈衝，滑過時高亮 */
+function drawBreakWallChoices(ctx: CanvasRenderingContext2D, view: BoardView): void {
+  const { layout: l } = view;
+  if (view.breakWallChoices.length === 0) return;
+  const radius = l.wallThickness / 2;
+  const pulse = 0.55 + 0.35 * Math.sin(view.pulse / 220);
+
+  for (const wall of view.breakWallChoices) {
+    if (wall === view.pendingBreak) continue;
+    const rect = wallRect(l, wall);
+    const hot = wall === view.hoverBreakWall;
+    ctx.save();
+    ctx.shadowColor = hot ? 'rgba(251, 146, 60, 0.95)' : 'rgba(245, 158, 11, 0.65)';
+    ctx.shadowBlur = hot ? 14 : 9;
+    path(ctx, rect, radius);
+    ctx.fillStyle = hot ? '#fb923c' : `rgba(251, 191, 36, ${pulse.toFixed(3)})`;
+    ctx.fill();
+    ctx.strokeStyle = hot ? '#fff7ed' : 'rgba(255, 237, 213, 0.8)';
+    ctx.lineWidth = hot ? 2 : 1.2;
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function easeOutCubic(t: number): number {
+  const u = Math.max(0, Math.min(1, t));
+  return 1 - (1 - u) ** 3;
+}
+
+/** 對手或自己剛落子時的視覺反饋：移動軌跡、破牆閃光、新牆脈衝、布子落點環 */
+function drawMoveEffects(ctx: CanvasRenderingContext2D, view: BoardView): void {
+  const anim = view.moveAnim;
+  if (!anim) return;
+  const { layout: l } = view;
+  const { move, elapsedMs, mover, placed } = anim;
+  const theme = themeOf(mover);
+
+  if (placed) {
+    const t = Math.min(1, elapsedMs / 320);
+    if (t < 1) {
+      const { x, y } = cellCenter(l, move.to);
+      const r = l.cell * (0.28 + 0.28 * easeOutCubic(t));
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = theme.base;
+      ctx.globalAlpha = 1 - t;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+      ctx.restore();
+    }
+    return;
+  }
+
+  // 1. 破牆閃光特效
+  if (hasBreak(move) && elapsedMs < MOVE_ANIM_DURATION_MS) {
+    const t = elapsedMs / MOVE_ANIM_DURATION_MS;
+    const rect = wallRect(l, move.brk as WallId);
+    const grow = 2 + 5 * easeOutCubic(t);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - t);
+    path(
+      ctx,
+      { x: rect.x - grow, y: rect.y - grow, w: rect.w + grow * 2, h: rect.h + grow * 2 },
+      l.wallThickness,
+    );
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 2. 棋子移動軌跡線
+  if (move.from !== move.to && elapsedMs < 460) {
+    const t = elapsedMs / 460;
+    const from = cellCenter(l, move.from);
+    const to = cellCenter(l, move.to);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, (1 - t) * 0.7);
+    ctx.strokeStyle = theme.base;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 3. 新蓋牆壁的登場亮光脈衝
+  if (move.wall !== NO_WALL && elapsedMs >= 80 && elapsedMs < MOVE_ANIM_DURATION_MS) {
+    const t = (elapsedMs - 80) / (MOVE_ANIM_DURATION_MS - 80);
+    const rect = wallRect(l, move.wall);
+    const expand = 4 * easeOutCubic(t);
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, (1 - t) * 0.9);
+    path(
+      ctx,
+      { x: rect.x - expand, y: rect.y - expand, w: rect.w + expand * 2, h: rect.h + expand * 2 },
+      l.wallThickness,
+    );
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.restore();
   }
 }
 
@@ -207,12 +348,30 @@ function drawPawns(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: nu
     drawPawn(ctx, from.x, from.y, radius, game.current, game.kind[view.selected], { ghost: true });
   }
 
+  const anim = view.moveAnim;
+  const slideT = anim && !anim.placed && anim.move.from !== anim.move.to && anim.elapsedMs < 260
+    ? easeOutCubic(anim.elapsedMs / 260)
+    : 1;
+  const dropT = anim && anim.placed && anim.elapsedMs < 240
+    ? easeOutCubic(anim.elapsedMs / 240)
+    : 1;
+
   for (let cell = 0; cell < cellCount; cell++) {
     const owner = game.owner[cell];
     if (owner === -1) continue;
     if (view.pendingTo !== null && cell === view.selected) continue;
-    const { x, y } = cellCenter(l, cell);
-    drawPawn(ctx, x, y, radius, owner, game.kind[cell], {
+    let { x, y } = cellCenter(l, cell);
+    let r = radius;
+    if (anim && cell === anim.move.to) {
+      if (slideT < 1) {
+        const from = cellCenter(l, anim.move.from);
+        x = from.x + (x - from.x) * slideT;
+        y = from.y + (y - from.y) * slideT;
+      } else if (dropT < 1) {
+        r = radius * (0.45 + 0.55 * dropT);
+      }
+    }
+    drawPawn(ctx, x, y, r, owner, game.kind[cell], {
       selected: cell === view.selected && view.pendingTo === null,
     });
   }

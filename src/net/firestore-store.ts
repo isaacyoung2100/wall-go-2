@@ -1,4 +1,5 @@
 import type { Move } from '../engine/types';
+import { hasBreak } from '../engine/game';
 import type { MoveDoc, RoomDoc, RoomStore, SeatDoc } from './roomstore';
 
 /**
@@ -192,7 +193,15 @@ export class FirestoreStore implements RoomStore {
         if (!snap.exists()) throw new Error('RACE');
         // 索引對不上代表別人搶先下了這一步；寧可失敗也不覆蓋棋譜
         if ((snap.data().moveCount ?? 0) !== expectedIndex) throw new Error('RACE');
-        tx.set(moveRef, { i: expectedIndex, by, from: move.from, to: move.to, wall: move.wall });
+        const payload: Record<string, unknown> = {
+          i: expectedIndex,
+          by,
+          from: move.from,
+          to: move.to,
+          wall: move.wall,
+        };
+        if (hasBreak(move)) payload.brk = move.brk;
+        tx.set(moveRef, payload);
         tx.update(ref, { moveCount: expectedIndex + 1, updatedAt: this.fs.serverTimestamp() });
       });
       return true;

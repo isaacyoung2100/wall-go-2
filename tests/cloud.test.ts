@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CloudSession } from '../src/session/cloud';
 import { FakeStore } from './fake-store';
-import { draftingNow, legalMoves, pawnsOf } from '../src/engine/game';
+import { breaksLeft, draftingNow, hasBreak, legalMoves, pawnsOf } from '../src/engine/game';
 import { NO_WALL } from '../src/engine/board';
 import { setupById } from '../src/engine/setups';
 
@@ -314,5 +314,39 @@ describe('CloudSession 電腦對手', () => {
 
     expect(store.movesOf(code)).toHaveLength(0);
     b.dispose();
+  });
+
+  it('II 三人局的破牆棋步（帶 brk）能完整同步到所有玩家', async () => {
+    const store = new FakeStore();
+    const p0 = await host(store, '3p-ii');
+    const code = p0.view().roomCode!;
+    const p1 = await guest(store, code, 'guest-1', '玩家二');
+    const p2 = await guest(store, code, 'guest-2', '玩家三');
+    await flush();
+
+    const sessions = [p0, p1, p2];
+    // 先走完布子階段，再下幾步直到盤面上出現可破的牆
+    let broke: { brk?: number; wall: number } | null = null;
+    for (let step = 0; step < 30 && !broke; step++) {
+      const cur = p0.view().game.current;
+      const moves = legalMoves(sessions[cur].view().game);
+      const breakMove = moves.find((m) => hasBreak(m));
+      const chosen = breakMove ?? moves[0];
+      sessions[cur].submit(chosen);
+      await flush();
+      if (breakMove) broke = breakMove;
+    }
+
+    expect(broke).not.toBeNull();
+    expect(p1.view().game.walls).toEqual(p0.view().game.walls);
+    expect(p2.view().game.walls).toEqual(p0.view().game.walls);
+    expect(p1.view().game.breaksUsed).toEqual(p0.view().game.breaksUsed);
+    expect(p2.view().game.breaksUsed).toEqual(p0.view().game.breaksUsed);
+    // 至少有一位玩家用掉了破牆機會
+    expect([0, 1, 2].some((p) => breaksLeft(p2.view().game, p) === 0)).toBe(true);
+
+    p0.dispose();
+    p1.dispose();
+    p2.dispose();
   });
 });

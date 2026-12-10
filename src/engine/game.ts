@@ -45,6 +45,7 @@ export function createGame(config: GameConfig): GameState {
     walls: new Uint8Array(geo.wallCount),
     wallOwner: new Int8Array(geo.wallCount).fill(-1),
     wallsUsed: new Int16Array(config.playerCount),
+    breaksUsed: new Int8Array(config.playerCount),
     current: config.draftOrder.length > 0 ? config.draftOrder[0] : 0,
     turn: 0,
     finished: false,
@@ -60,6 +61,7 @@ export function cloneState(state: GameState): GameState {
     walls: state.walls.slice(),
     wallOwner: state.wallOwner.slice(),
     wallsUsed: state.wallsUsed.slice(),
+    breaksUsed: state.breaksUsed.slice(),
     current: state.current,
     turn: state.turn,
     finished: state.finished,
@@ -82,6 +84,18 @@ export function wallsLeft(state: GameState, player: PlayerId): number {
   const budget = state.config.wallBudget;
   if (budget <= 0) return Infinity;
   return Math.max(0, budget - state.wallsUsed[player]);
+}
+
+/** 這位玩家還剩幾次破牆機會 */
+export function breaksLeft(state: GameState, player: PlayerId): number {
+  const budget = state.config.breakBudget ?? 0;
+  if (budget <= 0) return 0;
+  return Math.max(0, budget - state.breaksUsed[player]);
+}
+
+/** 這一步是否真的有破牆（省略或 NO_WALL 視為沒破） */
+export function hasBreak(move: Move): boolean {
+  return move.brk !== undefined && move.brk !== NO_WALL;
 }
 
 /** 布子階段中，所有還能放子的空格 */
@@ -206,15 +220,109 @@ function classicMoves(state: GameState, from: Cell): Cell[] {
   return out;
 }
 
-/** 某一格四周還能蓋牆的位置 */
-export function legalWalls(state: GameState, cell: Cell): WallId[] {
+/**
+ * 某枚棋子在「破掉擋路的那道牆、並從缺口走過去」的情況下，
+ * 每一道可破的牆分別能讓這枚棋子走到哪些格子。
+ *
+ * 規則（牆壁圍棋 II 三人局）：
+ * - 每人整局只能破一次牆（breaksLeft > 0）
+ * - 只能破掉擋住這一步的那道牆，而且棋子必須穿過該缺口到達落點
+ * - 一次只能破一道牆；走兩格時若第一步破牆，第二步必須沒牆且為空格
+ */
+export function breakableReach(state: GameState, from: Cell): Map<WallId, Cell[]> {
+  const map = new Map<WallId, Cell[]>();
+  if (draftingNow(state)) return map;
+  const player = state.owner[from];
+  if (player < 0 || breaksLeft(state, player) <= 0) return map;
+
+  const geo = geometry(state.config.size);
+  const { neighbor, edgeWall } = geo;
+  const kind = state.kind[from];
+
+  const add = (wall: WallId, to: Cell): void => {
+    let list = map.get(wall);
+    if (!list) {
+      list = [];
+      map.set(wall, list);
+    }
+    if (!list.includes(to)) list.push(to);
+  };
+
+  for (let dir = 0; dir < DIR_COUNT; dir++) {
+    const at1 = from * DIR_COUNT + dir;
+    const nb1 = neighbor[at1];
+    if (nb1 < 0 || state.owner[nb1] !== -1) continue;
+    const w1 = edgeWall[at1];
+
+    if (state.walls[w1]) {
+      // 第一步就被 w1 擋住：破掉 w1 後可停在 nb1，或繼續不破牆走第二步
+      add(w1, nb1);
+      if (kind === SQUARE) {
+        const at2 = nb1 * DIR_COUNT + dir;
+        const nb2 = neighbor[at2];
+        if (nb2 >= 0 && state.owner[nb2] === -1 && !state.walls[edgeWall[at2]]) {
+          add(w1, nb2);
+        }
+      } else if (kind === CIRCLE) {
+        for (const t of turns(dir)) {
+          const at2 = nb1 * DIR_COUNT + t;
+          const nb2 = neighbor[at2];
+          if (nb2 >= 0 && state.owner[nb2] === -1 && !state.walls[edgeWall[at2]]) {
+            add(w1, nb2);
+          }
+        }
+      } else if (state.config.maxSteps >= 2) {
+        for (let d2 = 0; d2 < DIR_COUNT; d2++) {
+          const at2 = nb1 * DIR_COUNT + d2;
+          const nb2 = neighbor[at2];
+          if (nb2 >= 0 && nb2 !== from && state.owner[nb2] === -1 && !state.walls[edgeWall[at2]]) {
+            add(w1, nb2);
+          }
+        }
+      }
+    } else {
+      // 第一步沒牆，檢查第二步是否被單一道牆 w2 擋住
+      if (kind === SQUARE) {
+        const at2 = nb1 * DIR_COUNT + dir;
+        const nb2 = neighbor[at2];
+        const w2 = edgeWall[at2];
+        if (nb2 >= 0 && state.owner[nb2] === -1 && state.walls[w2]) {
+          add(w2, nb2);
+        }
+      } else if (kind === CIRCLE) {
+        for (const t of turns(dir)) {
+          const at2 = nb1 * DIR_COUNT + t;
+          const nb2 = neighbor[at2];
+          const w2 = edgeWall[at2];
+          if (nb2 >= 0 && state.owner[nb2] === -1 && state.walls[w2]) {
+            add(w2, nb2);
+          }
+        }
+      } else if (state.config.maxSteps >= 2) {
+        for (let d2 = 0; d2 < DIR_COUNT; d2++) {
+          const at2 = nb1 * DIR_COUNT + d2;
+          const nb2 = neighbor[at2];
+          const w2 = edgeWall[at2];
+          if (nb2 >= 0 && nb2 !== from && state.owner[nb2] === -1 && state.walls[w2]) {
+            add(w2, nb2);
+          }
+        }
+      }
+    }
+  }
+
+  return map;
+}
+
+/** 某一格四周還能蓋牆的位置；若這回合先破了 brokenWall，那道邊也視為空 */
+export function legalWalls(state: GameState, cell: Cell, brokenWall: WallId = NO_WALL): WallId[] {
   const geo = geometry(state.config.size);
   const base = cell * DIR_COUNT;
   const out: WallId[] = [];
   for (let dir = 0; dir < DIR_COUNT; dir++) {
     const wall = geo.edgeWall[base + dir];
     if (wall < 0) continue;
-    if (state.walls[wall]) continue;
+    if (state.walls[wall] && wall !== brokenWall) continue;
     out.push(wall);
   }
   return out;
@@ -244,9 +352,17 @@ export function legalMoves(state: GameState, player: PlayerId = state.current): 
   if (wallsLeft(state, player) <= 0) return [];
 
   const out: Move[] = [];
+  const canBreak = breaksLeft(state, player) > 0;
   for (const from of pawnsOf(state, player)) {
     for (const to of reachable(state, from)) {
       for (const wall of legalWalls(state, to)) out.push({ from, to, wall });
+    }
+    if (canBreak) {
+      for (const [brk, cells] of breakableReach(state, from)) {
+        for (const to of cells) {
+          for (const wall of legalWalls(state, to, brk)) out.push({ from, to, wall, brk });
+        }
+      }
     }
   }
   return out;
@@ -262,7 +378,8 @@ export function hasLegalMove(state: GameState, player: PlayerId): boolean {
 
   const geo = geometry(state.config.size);
   const { allowStay } = state.config;
-  for (const cell of pawnsOf(state, player)) {
+  const pawns = pawnsOf(state, player);
+  for (const cell of pawns) {
     const base = cell * DIR_COUNT;
     let openSide = false;
     let openStep = false;
@@ -275,6 +392,11 @@ export function hasLegalMove(state: GameState, player: PlayerId): boolean {
     if (allowStay && openSide) return true;
     if (openStep) return true;
   }
+  if (breaksLeft(state, player) > 0) {
+    for (const cell of pawns) {
+      if (breakableReach(state, cell).size > 0) return true;
+    }
+  }
   return false;
 }
 
@@ -285,6 +407,7 @@ export function isLegalMove(state: GameState, move: Move, player: PlayerId = sta
     if (player !== state.config.draftOrder[state.turn]) return false;
     if (move.from !== move.to) return false;
     if (move.wall !== NO_WALL) return false;
+    if (hasBreak(move)) return false;
     if (move.to < 0 || move.to >= state.owner.length) return false;
     return state.owner[move.to] === -1;
   }
@@ -292,6 +415,16 @@ export function isLegalMove(state: GameState, move: Move, player: PlayerId = sta
 
   if (move.from < 0 || move.from >= state.owner.length) return false;
   if (state.owner[move.from] !== player) return false;
+
+  if (hasBreak(move)) {
+    const brk = move.brk as WallId;
+    if (breaksLeft(state, player) <= 0) return false;
+    if (brk < 0 || brk >= state.walls.length || !state.walls[brk]) return false;
+    const cells = breakableReach(state, move.from).get(brk);
+    if (!cells || !cells.includes(move.to)) return false;
+    return legalWalls(state, move.to, brk).includes(move.wall);
+  }
+
   if (!reachable(state, move.from).includes(move.to)) return false;
   return legalWalls(state, move.to).includes(move.wall);
 }
@@ -302,18 +435,29 @@ export interface Undo {
   prevFinished: boolean;
   /** 這一步是布子還是行棋。還原時不能從棋譜重算，因為階段取決於當下的 turn */
   placed: boolean;
+  /** 若這一步有破牆，記錄該道牆原本的蓋牆者（沒有破牆時為 -1） */
+  brokenOwner: number;
 }
 
 /** 就地套用一步（供 AI 搜尋使用），回傳可還原的資訊 */
 export function applyMove(state: GameState, move: Move): Undo {
   const placed = draftingNow(state);
-  const undo: Undo = { move, prevCurrent: state.current, prevFinished: state.finished, placed };
+  const undo: Undo = { move, prevCurrent: state.current, prevFinished: state.finished, placed, brokenOwner: -1 };
 
   if (placed) {
     state.owner[move.to] = state.current;
     state.kind[move.to] = state.config.draftKinds?.[state.turn] ?? CLASSIC;
   } else {
     const player = state.owner[move.from];
+    if (hasBreak(move)) {
+      const brk = move.brk as WallId;
+      if (brk >= 0 && brk < state.walls.length) {
+        undo.brokenOwner = state.wallOwner[brk];
+        state.walls[brk] = 0;
+        state.wallOwner[brk] = -1;
+        state.breaksUsed[player]++;
+      }
+    }
     if (move.to !== move.from) {
       state.owner[move.from] = -1;
       state.owner[move.to] = player;
@@ -367,6 +511,15 @@ export function undoMove(state: GameState, undo: Undo): void {
       if (builder >= 0) state.wallsUsed[builder]--;
       state.walls[move.wall] = 0;
       state.wallOwner[move.wall] = -1;
+    }
+    if (hasBreak(move)) {
+      const brk = move.brk as WallId;
+      if (brk >= 0 && brk < state.walls.length) {
+        const mover = state.owner[move.to];
+        if (mover >= 0) state.breaksUsed[mover]--;
+        state.walls[brk] = 1;
+        state.wallOwner[brk] = undo.brokenOwner;
+      }
     }
     if (move.to !== move.from) {
       const player = state.owner[move.to];
@@ -478,5 +631,5 @@ export function winners(state: GameState): PlayerId[] {
 }
 
 export function moveKey(move: Move): string {
-  return `${move.from}-${move.to}-${move.wall}`;
+  return hasBreak(move) ? `${move.from}-${move.to}-${move.wall}-b${move.brk}` : `${move.from}-${move.to}-${move.wall}`;
 }

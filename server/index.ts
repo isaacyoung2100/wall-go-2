@@ -10,6 +10,7 @@ import { RoomError, RoomRegistry, safeSend } from './rooms';
 import { PROTOCOL_VERSION, decode, normalizeRoomCode } from '../src/net/protocol';
 import type { ClientMessage, ServerMessage } from '../src/net/protocol';
 import type { Move } from '../src/engine/types';
+import { NO_WALL } from '../src/engine/board';
 
 const PORT = Number(process.env.WALLGO_PORT ?? process.env.PORT ?? 8787);
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -90,7 +91,10 @@ function fail(socket: WebSocket, code: string, message: string): void {
 function isMove(value: unknown): value is Move {
   if (typeof value !== 'object' || value === null) return false;
   const m = value as Record<string, unknown>;
-  return [m.from, m.to, m.wall].every((n) => typeof n === 'number' && Number.isInteger(n) && n >= -1 && n < 4096);
+  const validInt = (n: unknown): boolean => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= NO_WALL;
+  if (!validInt(m.from) || !validInt(m.to) || !validInt(m.wall)) return false;
+  if (m.brk !== undefined && !validInt(m.brk)) return false;
+  return true;
 }
 
 function rateLimited(socket: WebSocket): boolean {

@@ -19,16 +19,18 @@ export type WallId = number;
  * 一個完整回合。
  *
  * 行棋階段：把 from 的棋子移到 to，然後在 to 的某一邊蓋 wall。
- * 布子階段：from === to === 放子的格子，wall 固定為 NO_WALL。
+ * 若這回合使用破牆（僅限 II 三人局，每人整局一次），brk 為被破掉的那道牆編號。
+ * 布子階段：from === to === 放子的格子，wall 固定為 NO_WALL，不帶 brk。
  *
- * 三個欄位一律 >= 0（布子用 NO_WALL 這個超出範圍的正整數表示「這回合不蓋牆」，
- * 而不是用 -1）。這是為了讓線上對戰的 firestore.rules 不必跟著改——那份規則
- * 要求 from/to/wall 都是 >= 0 的整數，使用者已經貼上去發布了。
+ * 所有數值欄位一律 >= 0（不蓋牆／不破牆用 NO_WALL 這個超出範圍的正整數或省略，
+ * 而不是用 -1），以配合 firestore.rules 的非負整數驗證。
  */
 export interface Move {
   from: Cell;
   to: Cell;
   wall: WallId;
+  /** 這回合破掉的牆編號；沒有破牆時省略或為 NO_WALL */
+  brk?: WallId;
 }
 
 export interface GameConfig {
@@ -60,6 +62,8 @@ export interface GameConfig {
   draftKinds?: PieceKind[];
   /** 每人整局可蓋的牆數上限；<= 0 視為不限 */
   wallBudget: number;
+  /** 每人整局可破牆的次數（II 三人局為 1，省略或 <= 0 視為不能破牆） */
+  breakBudget?: number;
 }
 
 export interface GameState {
@@ -83,6 +87,8 @@ export interface GameState {
   wallOwner: Int8Array;
   /** 每位玩家已經蓋掉幾道牆，用來檢查 wallBudget */
   wallsUsed: Int16Array;
+  /** 每位玩家已經破掉幾道牆，用來檢查 breakBudget */
+  breaksUsed: Int8Array;
   /** 輪到誰 */
   current: PlayerId;
   /** 已完成的回合數 */
