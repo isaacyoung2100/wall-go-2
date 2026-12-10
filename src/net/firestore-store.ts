@@ -12,6 +12,38 @@ import type { MoveDoc, RoomDoc, RoomStore, SeatDoc } from './roomstore';
  */
 const SDK = 'https://www.gstatic.com/firebasejs/13.4.0/';
 
+/**
+ * 房間閒置多久之後，交給 Firestore 的 TTL 政策自動收走。
+ * 每次有人動它（認領座位、下棋、換盤式）都會把期限往後推，
+ * 所以進行中的對局不會過期，只有沒人理的房間會自己消失。
+ */
+const ROOM_IDLE_DAYS = 7;
+
+/**
+ * 棋步自己的保存期限。
+ *
+ * Firestore 的 TTL 刪掉一份文件時**不會連帶刪掉它的子集合**，所以只對房間設
+ * TTL，棋譜就會變成沒有房間、也沒人清得掉的孤兒。棋步只能新增不能改寫（規則
+ * 擋著），沒辦法像房間那樣一路把期限往後推，只好在寫入當下就給一個夠長的期限：
+ * 長到任何真實對局都不可能活得比它久，但仍然有上限，不會無限累積。
+ */
+const MOVE_KEEP_DAYS = 365;
+
+/**
+ * 建房時最多願意替一個房號清掉幾筆殘留棋步。
+ *
+ * 一局正常的棋大約九十步（每步蓋一道牆，整盤只有 84 個牆位，加上布子最多六手），
+ * 所以這個數字對真實的殘留綽綽有餘。超過就不是殘留而是有人在灌：清它既吃掉
+ * 大量讀寫，又可能撞上 Firestore 單一批次 500 筆的上限而整個失敗，結果是那個
+ * 房號從此沒人開得成。與其硬清，不如換一個房號——房號有的是。
+ */
+const MAX_STALE_MOVES = 200;
+
+/** TTL 政策看的是一個時間戳欄位；Firestore 會把 Date 存成 Timestamp */
+function daysFromNow(days: number): Date {
+  return new Date(Date.now() + days * 86_400_000);
+}
+
 /** Firebase 的網頁設定是公開識別碼，不是密碼；真正的把關在 firestore.rules */
 export interface FirebaseConfig {
   apiKey: string;
@@ -109,8 +141,33 @@ export class FirestoreStore implements RoomStore {
       await this.fs.runTransaction(this.db, async (tx: Any) => {
         const snap = await tx.get(ref);
         if (snap.exists()) throw new Error('TAKEN');
-        tx.set(ref, { ...room, createdAt: this.fs.serverTimestamp(), updatedAt: this.fs.serverTimestamp() });
+        tx.set(ref, {
+          ...room,
+          createdAt: this.fs.serverTimestamp(),
+          updatedAt: this.fs.serverTimestamp(),
+          expiresAt: daysFromNow(ROOM_IDLE_DAYS),
+        });
       });
+      // 房號是隨機四碼，遲早會重複用到。萬一上一間同號房的棋譜還沒被 TTL 收走
+      //（房間先過期、子集合晚一步），新房間就會直接繼承別人的棋步。建房成功後
+      // 掃一次，確保新局是從空棋譜開始的。
+      try {
+        if (!(await this.purgeMoves(code))) {
+          // 這個房號底下堆著清不完的棋步，換一個就好，不必跟它硬碰
+          const undo = this.fs.writeBatch(this.db);
+          undo.delete(ref);
+          await undo.commit().catch(() => {});
+          return false;
+        }
+      } catch (err) {
+        // 掃不乾淨就不能把房間留著——那會是一間「繼承了別人下到一半的棋」的房間。
+        // 房間已經建好了，所以要自己收回去，否則呼叫端換房號重試之後，這個房號
+        // 會永遠卡著一間沒人用、別人也建不進來的空房。
+        const undo = this.fs.writeBatch(this.db);
+        undo.delete(ref);
+        await undo.commit().catch(() => {});
+        throw err;
+      }
       return true;
     } catch (err) {
       if ((err as Error).message === 'TAKEN') return false;
@@ -177,7 +234,11 @@ export class FirestoreStore implements RoomStore {
         return;
       }
       seats[open] = { kind: 'human', owner: clientId, name, difficulty: null };
-      tx.update(ref, { seats, updatedAt: this.fs.serverTimestamp() });
+      tx.update(ref, {
+        seats,
+        updatedAt: this.fs.serverTimestamp(),
+        expiresAt: daysFromNow(ROOM_IDLE_DAYS),
+      });
       seat = open;
     });
     return seat;
@@ -201,8 +262,13 @@ export class FirestoreStore implements RoomStore {
           wall: move.wall,
         };
         if (hasBreak(move)) payload.brk = move.brk;
+        payload.expiresAt = daysFromNow(MOVE_KEEP_DAYS);
         tx.set(moveRef, payload);
-        tx.update(ref, { moveCount: expectedIndex + 1, updatedAt: this.fs.serverTimestamp() });
+        tx.update(ref, {
+          moveCount: expectedIndex + 1,
+          updatedAt: this.fs.serverTimestamp(),
+          expiresAt: daysFromNow(ROOM_IDLE_DAYS),
+        });
       });
       return true;
     } catch (err) {
@@ -213,7 +279,11 @@ export class FirestoreStore implements RoomStore {
 
   async updateRoom(code: string, patch: Partial<RoomDoc>): Promise<void> {
     await this.ready();
-    await this.fs.updateDoc(this.roomRef(code), { ...patch, updatedAt: this.fs.serverTimestamp() });
+    await this.fs.updateDoc(this.roomRef(code), {
+      ...patch,
+      updatedAt: this.fs.serverTimestamp(),
+      expiresAt: daysFromNow(ROOM_IDLE_DAYS),
+    });
   }
 
   async deleteRoom(code: string): Promise<void> {
@@ -226,12 +296,34 @@ export class FirestoreStore implements RoomStore {
     await batch.commit();
   }
 
+  /**
+   * 刪光某個房號底下的棋譜，不動房間本身。清乾淨回傳 true。
+   *
+   * 只撈到上限加一筆就停手：這樣讀取量有界，而且永遠不會超過 Firestore 單一
+   * 批次 500 筆的限制。超過上限代表那不是正常殘留，回傳 false 讓呼叫端換房號。
+   */
+  private async purgeMoves(code: string): Promise<boolean> {
+    const snap = await this.fs.getDocs(
+      this.fs.query(this.movesRef(code), this.fs.limit(MAX_STALE_MOVES + 1)),
+    );
+    if (snap.empty) return true;
+    if (snap.size > MAX_STALE_MOVES) return false;
+    const batch = this.fs.writeBatch(this.db);
+    for (const d of snap.docs) batch.delete(d.ref);
+    await batch.commit();
+    return true;
+  }
+
   async resetMoves(code: string): Promise<void> {
     await this.ready();
     const snap = await this.fs.getDocs(this.movesRef(code));
     const batch = this.fs.writeBatch(this.db);
     for (const d of snap.docs) batch.delete(d.ref);
-    batch.update(this.roomRef(code), { moveCount: 0, updatedAt: this.fs.serverTimestamp() });
+    batch.update(this.roomRef(code), {
+      moveCount: 0,
+      updatedAt: this.fs.serverTimestamp(),
+      expiresAt: daysFromNow(ROOM_IDLE_DAYS),
+    });
     await batch.commit();
   }
 }

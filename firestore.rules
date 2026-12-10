@@ -8,6 +8,10 @@ rules_version = '2';
 // 擋得住：改寫或刪掉棋譜、冒名下棋、偷換房主、非房主換盤式或重置對局、
 //         步數亂跳、塞多餘欄位、拿房間當免費硬碟。
 //
+// 自動清理：房間與棋步都帶一個 expiresAt 時間戳，由主控台設定的兩條 TTL 政策
+//           （集合 rooms、集合群組 moves）負責到期刪除。Firestore 的 TTL 不會
+//           連帶刪子集合，所以棋步必須自己帶期限，不能只靠房間那一條。
+//
 // 擋不住：寫入一步「格式正確但規則上不合法」的棋——在規則語言裡重播一整盤
 //         圍牆棋並不實際。這種情況由每個客戶端重播時擋下：遇到不合法的一步會
 //         停下來顯示錯誤，不會跟著算出錯誤盤面。
@@ -20,8 +24,32 @@ service cloud.firestore {
       return seats is list && seats.size() >= 2 && seats.size() <= 4;
     }
 
+    /**
+     * expiresAt 是 TTL 政策看的欄位，意思是「這份文件什麼時候自動消失」。
+     * 只把它放進 hasOnly 的白名單等於完全不管它的值，那會開兩個洞：
+     * 設成一萬年後 → 永不過期，房間變免費硬碟（正是上面說要擋的事）；
+     * 設成過去     → 別人正在下的對局明天就蒸發。
+     *
+     * 驗法刻意是「必須落在以現在為基準的一個窗之內」，而不是「只能往後推、
+     * 不能縮短」。後者看起來更嚴，其實會把對局整個鎖死：期限由各自的客戶端
+     * 時鐘算出來，只要有人的錶快個幾分鐘，他寫進去的期限就會比其他人之後
+     * 算出來的還晚，從此所有人的棋步都被判定成「在縮短期限」而全部寫不進去。
+     * 惡意玩家甚至只要刻意寫一次上限，就能讓整局棋再也下不下去。
+     *
+     * 窗的下限已經足以擋掉惡意縮短——最惡劣也只能把七天改成六天。
+     * 上限放寬一天是給時差餘裕用的。
+     *
+     * 欄位可以不存在：現在線上那版前端還不會送，不能因此把它們全擋掉。
+     */
+    function okExpiry(data, minDays, maxDays) {
+      return !('expiresAt' in data)
+        || (data.expiresAt is timestamp
+            && data.expiresAt >= request.time + duration.value(minDays, 'd')
+            && data.expiresAt <= request.time + duration.value(maxDays, 'd'));
+    }
+
     function validShape(data) {
-      return data.keys().hasOnly(['setupId', 'hostId', 'seats', 'moveCount', 'createdAt', 'updatedAt'])
+      return data.keys().hasOnly(['setupId', 'hostId', 'seats', 'moveCount', 'createdAt', 'updatedAt', 'expiresAt'])
         && data.setupId is string && data.setupId.size() < 16
         && data.hostId is string && data.hostId.size() < 128
         && data.moveCount is int && data.moveCount >= 0
@@ -34,6 +62,7 @@ service cloud.firestore {
       // 建房的人就是房主，不能替別人開房
       allow create: if signedIn()
         && validShape(request.resource.data)
+        && okExpiry(request.resource.data, 6, 8)
         && request.resource.data.hostId == request.auth.uid
         && request.resource.data.moveCount == 0;
 
@@ -41,6 +70,7 @@ service cloud.firestore {
       // 其他人：只能做兩件事——認領座位，或把步數 +1（下一步棋）。
       allow update: if signedIn()
         && validShape(request.resource.data)
+        && okExpiry(request.resource.data, 6, 8)
         && request.resource.data.hostId == resource.data.hostId
         && (
              request.auth.uid == resource.data.hostId
@@ -59,17 +89,28 @@ service cloud.firestore {
       match /moves/{index} {
         allow read: if signedIn();
 
-        // 棋步只能新增、不能改寫，而且不能冒用別人的名義
+        // 棋步只能新增、不能改寫，而且不能冒用別人的名義。
+        //
+        // 房間必須存在，而且這一步的編號必須正好接在目前的步數後面。少了這兩條，
+        // 任何登入者都能往任意房號（包括根本沒開過的房號）灌進任意多筆棋步：
+        // 既是無上限的儲存濫用，也會讓那個房號再也開不成房——建房時要先清掉
+        // 殘留棋譜，被灌爆就清不動了。
+        //
+        // 交易裡房間的步數是在棋步寫入之後才 +1，而規則看的是交易前的狀態，
+        // 所以這裡比對的 moveCount 正好等於這一步的編號。
         allow create: if signedIn()
+          && exists(/databases/$(database)/documents/rooms/$(code))
+          && request.resource.data.i == get(/databases/$(database)/documents/rooms/$(code)).data.moveCount
           && request.resource.data.keys().hasAll(['i', 'by', 'from', 'to', 'wall'])
-          && request.resource.data.keys().hasOnly(['i', 'by', 'from', 'to', 'wall', 'brk'])
+          && request.resource.data.keys().hasOnly(['i', 'by', 'from', 'to', 'wall', 'brk', 'expiresAt'])
           && request.resource.data.by == request.auth.uid
           && request.resource.data.i is int && request.resource.data.i >= 0
           && request.resource.data.from is int && request.resource.data.from >= 0
           && request.resource.data.to is int && request.resource.data.to >= 0
           && request.resource.data.wall is int && request.resource.data.wall >= 0
           && (!('brk' in request.resource.data)
-              || (request.resource.data.brk is int && request.resource.data.brk >= 0));
+              || (request.resource.data.brk is int && request.resource.data.brk >= 0))
+          && okExpiry(request.resource.data, 300, 370);
 
         allow update: if false;
 

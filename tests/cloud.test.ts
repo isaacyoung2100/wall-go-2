@@ -416,3 +416,42 @@ describe('房主離開時自動清掉空房', () => {
     p0.dispose();
   });
 });
+
+describe('房號重複使用時不會繼承舊棋譜', () => {
+  it('建房會清掉同房號殘留的孤兒棋譜', async () => {
+    const store = new FakeStore();
+    // TTL 把舊房間收走了，但它的棋譜還留在同一個房號底下
+    store.plantOrphanMoves('ABCD', [
+      { i: 0, by: '別人', from: 0, to: 1, wall: 3 },
+      { i: 1, by: '別人', from: 1, to: 2, wall: 4 },
+    ]);
+
+    const s = new CloudSession({
+      store,
+      clientId: 'host-1',
+      name: '房主',
+      intent: { kind: 'create', setupId: '2p4' },
+    });
+    await flush();
+    const code = s.view().roomCode!;
+    if (code === 'ABCD') {
+      // 真的抽到同一個房號：新局必須從第 0 手開始，不能接著別人的棋譜下
+      expect(s.view().game.turn).toBe(0);
+    }
+
+    // 不論抽到哪個房號，直接驗 store 的約定：建房等於一份空棋譜
+    await store.createRoom('ABCD', {
+      setupId: '2p4',
+      hostId: 'host-2',
+      seats: [],
+      moveCount: 0,
+    });
+    let seen: unknown[] = [];
+    store.watchMoves('ABCD', (m) => {
+      seen = m;
+    })();
+    expect(seen).toEqual([]);
+
+    s.dispose();
+  });
+});

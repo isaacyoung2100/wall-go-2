@@ -82,6 +82,17 @@ export class FakeStore implements RoomStore {
     this.notifyRoom(code);
   }
 
+  /**
+   * 測試用：在某個房號底下種下「沒有房間的孤兒棋譜」。
+   *
+   * 真實世界裡這是 TTL 造成的——Firestore 刪掉過期房間時不會連帶刪子集合，
+   * 所以房間先消失、棋譜還留著。房號是隨機四碼會重複用到，新房間要是繼承了
+   * 這些棋步就會從一局別人下到一半的棋開始。
+   */
+  plantOrphanMoves(code: string, moves: MoveDoc[]): void {
+    this.moves.set(code, structuredClone(moves));
+  }
+
   /** 測試可以觀察哪些房間被刪過 */
   deleted: string[] = [];
 
