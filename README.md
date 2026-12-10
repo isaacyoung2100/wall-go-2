@@ -120,6 +120,21 @@ Settings → Secrets and variables → Actions → Variables 新增 `WALLGO_WS`�
 這些值是公開識別碼，不是密碼，放在前端是正常的；真正的把關在 `firestore.rules`。
 推一次 main，部署完就能跨裝置對戰了。
 
+**設錯了會看到什麼**
+
+介面會把 Firebase 的原始錯誤直接顯示出來，照這張表對就知道漏了哪一步：
+
+| 畫面上的訊息 | 漏掉的步驟 |
+| --- | --- |
+| `auth/configuration-not-found` | 第 2 步。Authentication 整個產品還沒啟用——要先按「開始使用」，匿名的開關才會出現 |
+| `Permission denied on the service` | 第 3 步。資料庫還沒建立（注意是 service 不是 permissions） |
+| `Missing or insufficient permissions` | 第 4 步。資料庫建好了，但還是正式模式的預設規則（擋全部） |
+| 房號出現、顯示「已連線」 | 都通了 |
+
+規則分頁的直達網址是 `https://console.firebase.google.com/project/<projectId>/firestore/rules`。
+
+同一個瀏覽器開兩個分頁沒辦法當成兩個玩家：匿名身分依來源網域持久化，兩個分頁共用同一個 uid，第二個分頁會被認成房主重新連線。要測跨裝置請用不同瀏覽器、無痕視窗或真的另一台裝置。
+
 **這套能保證什麼、不能保證什麼**
 
 身分用匿名登入的 uid，所以規則驗得出「你真的是房主嗎」「這步真的是你下的嗎」。
