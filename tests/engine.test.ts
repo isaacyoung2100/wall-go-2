@@ -9,11 +9,16 @@ import {
   applyMove,
   cellOf,
   components,
+  CIRCLE,
+  NO_WALL,
+  SQUARE,
   createGame,
+  draftingNow,
   geometry,
   hasLegalMove,
   isLegalMove,
   isTerminal,
+  largestAreas,
   legalMoves,
   legalWalls,
   moveKey,
@@ -23,17 +28,40 @@ import {
   setupById,
   undoMove,
   wallAtSide,
+  wallsLeft,
   wallGeom,
   winners,
   withMove,
 } from '../src/engine';
-import type { GameState, Move } from '../src/engine';
+import type { GameState, Move, PieceKind } from '../src/engine';
 
 const S = 7;
 const at = (c: number, r: number) => cellOf(S, c, r);
 
 function freshGame(setupId = '4p2'): GameState {
   return createGame(setupById(setupId).config);
+}
+
+function lcg(seed: number): () => number {
+  let rng = seed >>> 0;
+  return () => {
+    rng = (rng * 1664525 + 1013904223) >>> 0;
+    return rng / 0x100000000;
+  };
+}
+
+/**
+ * 把布子階段隨機走完，回到一般行棋的盤面。
+ * 測行棋、蓋牆的案例要從這裡拿盤面，不然第一個合法回合會是「放子」。
+ */
+function afterDraft(setupId: string, seed = 20260101): GameState {
+  const state = createGame(setupById(setupId).config);
+  const next = lcg(seed);
+  while (draftingNow(state)) {
+    const moves = legalMoves(state);
+    applyMove(state, moves[Math.floor(next() * moves.length)]);
+  }
+  return state;
 }
 
 /** 空棋盤、單一棋子，用來測試移動與蓋牆的幾何 */
@@ -43,6 +71,8 @@ function sandbox(pawns: Array<[number, number, number]> = [[3, 3, 0]]): GameStat
     playerCount: 2,
     maxSteps: 2,
     allowStay: true,
+    draftOrder: [],
+    wallBudget: 0,
     startPositions: [[], []],
   });
   for (const [c, r, player] of pawns) state.owner[at(c, r)] = player;
@@ -108,12 +138,17 @@ describe('geometry', () => {
 describe('開局佈置', () => {
   it.each(SETUPS)('$label 的棋子數與對稱性正確', (setup) => {
     const state = createGame(setup.config);
-    expect(pawnsOf(state, 0).length).toBe(setup.pawnsPerPlayer);
-    const total = setup.playerCount * setup.pawnsPerPlayer;
-    expect(state.owner.filter((o) => o !== -1).length).toBe(total);
+    const onBoard = setup.pawnsPerPlayer - setup.draftPerPlayer;
+    expect(state.owner.filter((o) => o !== -1).length).toBe(setup.playerCount * onBoard);
     for (let p = 0; p < setup.playerCount; p++) {
-      expect(pawnsOf(state, p).length).toBe(setup.pawnsPerPlayer);
+      expect(pawnsOf(state, p).length).toBe(onBoard);
     }
+    // 布完之後每個人都該有完整的枚數
+    const ready = afterDraft(setup.id);
+    for (let p = 0; p < setup.playerCount; p++) {
+      expect(pawnsOf(ready, p).length).toBe(setup.pawnsPerPlayer);
+    }
+    expect(draftingNow(ready)).toBe(false);
     expect(state.walls.every((w) => w === 0)).toBe(true);
     expect(state.finished).toBe(false);
     expect(isTerminal(state)).toBe(false);
@@ -121,7 +156,7 @@ describe('開局佈置', () => {
 
   it('起始格重複會被擋下來', () => {
     expect(() =>
-      createGame({ size: S, playerCount: 2, maxSteps: 2, allowStay: true, startPositions: [[0], [0]] }),
+      createGame({ size: S, playerCount: 2, maxSteps: 2, allowStay: true, draftOrder: [], wallBudget: 0, startPositions: [[0], [0]] }),
     ).toThrow(/duplicate/);
   });
 
@@ -290,7 +325,8 @@ describe('合法回合', () => {
 
 describe('套用與還原', () => {
   it('applyMove 之後 undoMove 能完整還原', () => {
-    const state = freshGame('2p4');
+    const state = afterDraft('2p4');
+    const baseHistory = state.history.length;
     const snapshot = {
       owner: state.owner.slice(),
       walls: state.walls.slice(),
@@ -308,7 +344,7 @@ describe('套用與還原', () => {
       expect(state.current).toBe(snapshot.current);
       expect(state.turn).toBe(snapshot.turn);
       expect(state.finished).toBe(snapshot.finished);
-      expect(state.history.length).toBe(0);
+      expect(state.history.length).toBe(baseHistory);
     }
   });
 
@@ -441,22 +477,28 @@ describe('區域與計分', () => {
 describe('完整對局', () => {
   function playRandom(setupId: string, seed: number): GameState {
     const state = createGame(setupById(setupId).config);
-    let rng = seed >>> 0;
-    const next = () => {
-      rng = (rng * 1664525 + 1013904223) >>> 0;
-      return rng / 0x100000000;
-    };
+    const next = lcg(seed);
+    const countWalls = () => state.walls.reduce((a: number, x: number) => a + x, 0);
+    const countPawns = () => state.owner.filter((o) => o !== -1).length;
     let guard = 0;
-    const pawnTotal = state.owner.filter((o) => o !== -1).length;
     while (!state.finished) {
       guard++;
       expect(guard).toBeLessThan(200);
+      const drafting = draftingNow(state);
       const moves = legalMoves(state);
       expect(moves.length).toBeGreaterThan(0);
-      const wallsBefore = state.walls.reduce((a: number, x: number) => a + x, 0);
+      const wallsBefore = countWalls();
+      const pawnsBefore = countPawns();
       applyMove(state, moves[Math.floor(next() * moves.length)]);
-      expect(state.walls.reduce((a: number, x: number) => a + x, 0)).toBe(wallsBefore + 1);
-      expect(state.owner.filter((o) => o !== -1).length).toBe(pawnTotal);
+      if (drafting) {
+        // 布子只放棋、不蓋牆
+        expect(countWalls()).toBe(wallsBefore);
+        expect(countPawns()).toBe(pawnsBefore + 1);
+      } else {
+        // 行棋每回合恰好蓋一道牆，棋子數不變
+        expect(countWalls()).toBe(wallsBefore + 1);
+        expect(countPawns()).toBe(pawnsBefore);
+      }
     }
     return state;
   }
@@ -465,13 +507,29 @@ describe('完整對局', () => {
     for (let seed = 1; seed <= 12; seed++) {
       const state = playRandom(setup.id, seed * 7919);
       expect(state.finished).toBe(true);
-      expect(isTerminal(state)).toBe(true);
+
       const b = score(state);
-      expect(b.contested).toBe(0);
-      expect(b.scores.reduce((a, x) => a + x, 0) + b.neutral).toBe(49);
-      expect(state.turn).toBeLessThanOrEqual(84);
-      expect(state.turn).toBeGreaterThan(0);
+      expect(b.scores.reduce((a, x) => a + x, 0) + b.neutral + b.contested).toBe(49);
       expect(winners(state).length).toBeGreaterThan(0);
+      expect(state.turn).toBeGreaterThan(0);
+
+      // 回合數的上限：布子階段 + 每人把牆用光；沒設上限時就是盤面蓋得滿為止
+      const { draftOrder, wallBudget, playerCount } = setup.config;
+      const wallCap = wallBudget > 0 ? playerCount * wallBudget : state.walls.length;
+      expect(state.turn).toBeLessThanOrEqual(draftOrder.length + wallCap);
+      if (wallBudget > 0) {
+        for (let p = 0; p < playerCount; p++) {
+          expect(state.wallsUsed[p]).toBeLessThanOrEqual(wallBudget);
+        }
+      }
+
+      // 結束的理由只有兩種：所有區域都分乾淨，或沒有人還能出手（牆用完／被封死）
+      const anyoneCanMove = Array.from({ length: playerCount }, (_, p) => p).some((p) =>
+        hasLegalMove(state, p),
+      );
+      expect(isTerminal(state) || !anyoneCanMove).toBe(true);
+      // 分乾淨的局面不該留下爭議區
+      if (isTerminal(state)) expect(b.contested).toBe(0);
     }
   });
 
@@ -491,7 +549,7 @@ describe('完整對局', () => {
 
 describe('牆的歸屬', () => {
   it('記下每道牆是誰蓋的，悔棋會還原', () => {
-    const state = freshGame('2p4');
+    const state = afterDraft('2p4');
     const first = legalMoves(state)[0];
     const mover = state.owner[first.from];
     const undo = applyMove(state, first);
@@ -510,7 +568,7 @@ describe('牆的歸屬', () => {
   });
 
   it('withMove 複製出來的盤面也帶著牆的歸屬，且不共用記憶體', () => {
-    const state = freshGame('2p4');
+    const state = afterDraft('2p4');
     const move = legalMoves(state)[0];
     const next = withMove(state, move);
 
@@ -538,5 +596,437 @@ describe('牆的歸屬', () => {
       expect(state.wallOwner[w]).toBeLessThan(state.config.playerCount);
     }
     expect(walled).toBe(state.history.length);
+  });
+});
+
+// ---------------------------------------------------------------- 布子階段
+
+describe('布子階段', () => {
+  it('雙人盤開局是布子，不是行棋', () => {
+    const state = freshGame('2p4');
+    expect(draftingNow(state)).toBe(true);
+    const moves = legalMoves(state);
+    // 每一步都是「原地放子、不蓋牆」，而且只能放在空格
+    expect(moves.length).toBe(state.owner.filter((o) => o === -1).length);
+    for (const m of moves) {
+      expect(m.from).toBe(m.to);
+      expect(m.wall).toBe(NO_WALL);
+      expect(state.owner[m.to]).toBe(-1);
+    }
+  });
+
+  it('三人與四人盤沒有布子階段', () => {
+    for (const id of ['3p2', '4p2']) {
+      expect(draftingNow(freshGame(id))).toBe(false);
+    }
+  });
+
+  it('照 draftOrder 指定的順序輪流放，放完回到一般輪序', () => {
+    const state = freshGame('2p4');
+    const order = state.config.draftOrder;
+    expect(order.length).toBeGreaterThan(0);
+
+    for (let i = 0; i < order.length; i++) {
+      expect(state.current).toBe(order[i]);
+      // 沒輪到的人一步也走不了
+      for (let p = 0; p < state.config.playerCount; p++) {
+        if (p !== order[i]) expect(legalMoves(state, p)).toEqual([]);
+      }
+      applyMove(state, legalMoves(state)[0]);
+    }
+
+    expect(draftingNow(state)).toBe(false);
+    // 行棋先手接在最後一個布子的人之後
+    expect(state.current).toBe((order[order.length - 1] + 1) % state.config.playerCount);
+  });
+
+  it('布子階段不接受行棋，行棋階段不接受布子', () => {
+    const state = freshGame('2p4');
+    const pawn = pawnsOf(state, state.current)[0];
+    const target = reachable(state, pawn).find((c) => c !== pawn) as number;
+    // 布子時送一般的走法：不合法
+    expect(isLegalMove(state, { from: pawn, to: target, wall: legalWalls(state, target)[0] })).toBe(false);
+    // 放到已經有棋子的格子：不合法
+    expect(isLegalMove(state, { from: pawn, to: pawn, wall: NO_WALL })).toBe(false);
+
+    const ready = afterDraft('2p4');
+    const mine = pawnsOf(ready, ready.current)[0];
+    const empty = [...ready.owner].findIndex((o) => o === -1);
+    // 行棋階段再送布子：不合法
+    expect(isLegalMove(ready, { from: empty, to: empty, wall: NO_WALL })).toBe(false);
+    expect(draftingNow(ready)).toBe(false);
+    expect(ready.owner[mine]).toBe(ready.current);
+  });
+
+  it('布子可以完整還原', () => {
+    const state = freshGame('2p4');
+    const before = [...state.owner];
+    const move = legalMoves(state)[7];
+    const undo = applyMove(state, move);
+
+    expect(undo.placed).toBe(true);
+    expect(state.owner[move.to]).toBe(undo.prevCurrent);
+    expect(state.walls.every((w) => w === 0)).toBe(true);
+
+    undoMove(state, undo);
+    expect([...state.owner]).toEqual(before);
+    expect(state.current).toBe(undo.prevCurrent);
+    expect(draftingNow(state)).toBe(true);
+  });
+
+  it('布子階段不會提早判定收盤', () => {
+    const state = freshGame('2p4');
+    while (draftingNow(state)) {
+      expect(isTerminal(state)).toBe(false);
+      expect(state.finished).toBe(false);
+      applyMove(state, legalMoves(state)[0]);
+    }
+    expect(state.finished).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------- 牆數上限
+
+describe('牆數上限', () => {
+  it('每蓋一道牆就少一道，悔棋會還回來', () => {
+    const state = afterDraft('2p4');
+    const budget = state.config.wallBudget;
+    const player = state.current;
+    expect(wallsLeft(state, player)).toBe(budget);
+
+    const undo = applyMove(state, legalMoves(state)[0]);
+    expect(state.wallsUsed[player]).toBe(1);
+    expect(wallsLeft(state, player)).toBe(budget - 1);
+
+    undoMove(state, undo);
+    expect(state.wallsUsed[player]).toBe(0);
+    expect(wallsLeft(state, player)).toBe(budget);
+  });
+
+  it('牆用完的人沒有任何合法回合', () => {
+    const state = afterDraft('4p2');
+    const victim = state.current;
+    state.wallsUsed[victim] = state.config.wallBudget;
+
+    expect(wallsLeft(state, victim)).toBe(0);
+    expect(legalMoves(state, victim)).toEqual([]);
+    expect(hasLegalMove(state, victim)).toBe(false);
+    // 其他人不受影響
+    const other = (victim + 1) % state.config.playerCount;
+    expect(hasLegalMove(state, other)).toBe(true);
+  });
+
+  it('所有人的牆都用完，對局就結束', () => {
+    const state = afterDraft('4p2');
+    // 留一道給現在這位，讓他蓋下最後一道牆
+    for (let p = 0; p < state.config.playerCount; p++) {
+      state.wallsUsed[p] = state.config.wallBudget;
+    }
+    state.wallsUsed[state.current] = state.config.wallBudget - 1;
+
+    const moves = legalMoves(state);
+    expect(moves.length).toBeGreaterThan(0);
+    applyMove(state, moves[0]);
+
+    expect(state.finished).toBe(true);
+    expect(isLegalMove(state, moves[0])).toBe(false);
+  });
+
+  it('wallBudget <= 0 表示不限，wallsLeft 回傳 Infinity', () => {
+    const state = createGame({
+      size: S,
+      playerCount: 2,
+      maxSteps: 2,
+      allowStay: true,
+      draftOrder: [],
+      wallBudget: 0,
+      startPositions: [[at(0, 0)], [at(6, 6)]],
+    });
+    expect(wallsLeft(state, 0)).toBe(Infinity);
+    applyMove(state, legalMoves(state)[0]);
+    expect(wallsLeft(state, 0)).toBe(Infinity);
+  });
+
+  it('沒有人能蓋到超過上限', () => {
+    for (const setup of SETUPS) {
+      const state = createGame(setup.config);
+      const next = lcg(4242);
+      while (!state.finished) {
+        const moves = legalMoves(state);
+        expect(moves.length).toBeGreaterThan(0);
+        applyMove(state, moves[Math.floor(next() * moves.length)]);
+      }
+      if (setup.config.wallBudget > 0) {
+        for (let p = 0; p < setup.playerCount; p++) {
+          expect(state.wallsUsed[p]).toBeLessThanOrEqual(setup.config.wallBudget);
+        }
+      }
+      // 盤面上的牆總數要跟各人用掉的加總一致
+      const onBoard = state.walls.reduce((a: number, x: number) => a + x, 0);
+      const claimed = Array.from(state.wallsUsed).reduce((a, x) => a + x, 0);
+      expect(onBoard).toBe(claimed);
+    }
+  });
+});
+
+// ---------------------------------------------------------------- II 的走法
+
+/** 空棋盤，自己指定每枚棋子的位置與種類 */
+function sandboxII(pieces: Array<[number, number, number, PieceKind]>): GameState {
+  const state = createGame({
+    size: S,
+    playerCount: 2,
+    maxSteps: 2,
+    allowStay: false,
+    draftOrder: [],
+    wallBudget: 0,
+    startPositions: [[], []],
+  });
+  for (const [c, r, player, kind] of pieces) {
+    state.owner[at(c, r)] = player;
+    state.kind[at(c, r)] = kind;
+  }
+  return state;
+}
+
+const sorted = (cells: number[]) => [...cells].sort((a, b) => a - b);
+const cells = (list: Array<[number, number]>) => sorted(list.map(([c, r]) => at(c, r)));
+
+describe('II · 方形棋子', () => {
+  it('四個方向各能走 1 格或 2 格，而且只有這八格', () => {
+    const state = sandboxII([[3, 3, 0, SQUARE]]);
+    expect(sorted(reachable(state, at(3, 3)))).toEqual(
+      cells([
+        [3, 2], [3, 1],
+        [4, 3], [5, 3],
+        [3, 4], [3, 5],
+        [2, 3], [1, 3],
+      ]),
+    );
+  });
+
+  it('不能轉彎，所以斜角一格都到不了', () => {
+    const state = sandboxII([[3, 3, 0, SQUARE]]);
+    const reach = reachable(state, at(3, 3));
+    for (const [c, r] of [[2, 2], [4, 2], [2, 4], [4, 4]] as Array<[number, number]>) {
+      expect(reach).not.toContain(at(c, r));
+    }
+  });
+
+  it('不能原地不動', () => {
+    const state = sandboxII([[3, 3, 0, SQUARE]]);
+    expect(reachable(state, at(3, 3))).not.toContain(at(3, 3));
+  });
+
+  it('中間那格有棋子時，兩格跟一格都走不過去', () => {
+    const state = sandboxII([
+      [3, 3, 0, SQUARE],
+      [3, 2, 1, SQUARE],
+    ]);
+    const reach = reachable(state, at(3, 3));
+    expect(reach).not.toContain(at(3, 2));
+    expect(reach).not.toContain(at(3, 1));
+    // 其他方向不受影響
+    expect(reach).toContain(at(3, 5));
+  });
+
+  it('第二步被牆擋住時，還是能走第一步', () => {
+    const state = sandboxII([[3, 3, 0, SQUARE]]);
+    state.walls[wallAtSide(S, at(3, 2), DIR_N)] = 1;
+    const reach = reachable(state, at(3, 3));
+    expect(reach).toContain(at(3, 2));
+    expect(reach).not.toContain(at(3, 1));
+  });
+});
+
+describe('II · 圓形棋子', () => {
+  it('四個正交鄰格加四個斜角，剛好八格', () => {
+    const state = sandboxII([[3, 3, 0, CIRCLE]]);
+    expect(sorted(reachable(state, at(3, 3)))).toEqual(
+      cells([
+        [3, 2], [4, 3], [3, 4], [2, 3],
+        [2, 2], [4, 2], [2, 4], [4, 4],
+      ]),
+    );
+  });
+
+  it('永遠走不到直線兩格', () => {
+    const state = sandboxII([[3, 3, 0, CIRCLE]]);
+    const reach = reachable(state, at(3, 3));
+    for (const [c, r] of [[3, 1], [5, 3], [3, 5], [1, 3]] as Array<[number, number]>) {
+      expect(reach).not.toContain(at(c, r));
+    }
+  });
+
+  it('不能原地不動', () => {
+    const state = sandboxII([[3, 3, 0, CIRCLE]]);
+    expect(reachable(state, at(3, 3))).not.toContain(at(3, 3));
+  });
+
+  it('斜角有兩條路徑，擋掉一條還是走得到', () => {
+    const state = sandboxII([[3, 3, 0, CIRCLE]]);
+    // 擋掉「先上後右」：(3,2) 與 (4,2) 之間
+    state.walls[wallAtSide(S, at(3, 2), DIR_E)] = 1;
+    // 還有「先右後上」：(3,3) → (4,3) → (4,2)
+    expect(reachable(state, at(3, 3))).toContain(at(4, 2));
+  });
+
+  it('兩條路徑都被擋才真的到不了', () => {
+    const state = sandboxII([[3, 3, 0, CIRCLE]]);
+    state.walls[wallAtSide(S, at(3, 2), DIR_E)] = 1;
+    state.walls[wallAtSide(S, at(4, 3), DIR_N)] = 1;
+    const reach = reachable(state, at(3, 3));
+    expect(reach).not.toContain(at(4, 2));
+    // 另外三個斜角沒被動到
+    expect(reach).toContain(at(2, 2));
+    expect(reach).toContain(at(2, 4));
+    expect(reach).toContain(at(4, 4));
+  });
+
+  it('中繼格有棋子時那條路徑不通', () => {
+    const state = sandboxII([
+      [3, 3, 0, CIRCLE],
+      [3, 2, 1, SQUARE],
+      [4, 3, 1, SQUARE],
+    ]);
+    // (4,2) 的兩條路徑都要經過被占住的格子
+    expect(reachable(state, at(3, 3))).not.toContain(at(4, 2));
+  });
+});
+
+describe('II · 棋子種類會跟著棋子走', () => {
+  it('移動之後種類留在新位置，舊位置清空；悔棋會還原', () => {
+    const state = sandboxII([[3, 3, 0, CIRCLE]]);
+    const to = at(2, 2);
+    const move = { from: at(3, 3), to, wall: legalWalls(state, to)[0] };
+
+    const undo = applyMove(state, move);
+    expect(state.kind[to]).toBe(CIRCLE);
+    expect(state.kind[at(3, 3)]).toBe(-1);
+    expect(state.owner[to]).toBe(0);
+
+    undoMove(state, undo);
+    expect(state.kind[at(3, 3)]).toBe(CIRCLE);
+    expect(state.kind[to]).toBe(-1);
+  });
+
+  it('同一方的方形與圓形各走各的', () => {
+    const state = sandboxII([
+      [1, 1, 0, SQUARE],
+      [5, 5, 0, CIRCLE],
+    ]);
+    // 方形到得了直線兩格，圓形到不了
+    expect(reachable(state, at(1, 1))).toContain(at(3, 1));
+    expect(reachable(state, at(5, 5))).not.toContain(at(5, 3));
+    // 圓形到得了斜角，方形到不了
+    expect(reachable(state, at(5, 5))).toContain(at(4, 4));
+    expect(reachable(state, at(1, 1))).not.toContain(at(2, 2));
+  });
+});
+
+describe('II 的盤式', () => {
+  it('1:1 開局就有四枚圓形，方形靠布子', () => {
+    const setup = setupById('2p-ii');
+    const state = createGame(setup.config);
+    for (let p = 0; p < 2; p++) {
+      const mine = pawnsOf(state, p);
+      expect(mine).toHaveLength(2);
+      expect(mine.every((c) => state.kind[c] === CIRCLE)).toBe(true);
+    }
+    const ready = afterDraft('2p-ii');
+    for (let p = 0; p < 2; p++) {
+      const mine = pawnsOf(ready, p);
+      expect(mine.filter((c) => ready.kind[c] === CIRCLE)).toHaveLength(2);
+      expect(mine.filter((c) => ready.kind[c] === SQUARE)).toHaveLength(2);
+    }
+  });
+
+  it('三人局開局空盤，布完每人一方一圓', () => {
+    const state = createGame(setupById('3p-ii').config);
+    expect(state.owner.every((o) => o === -1)).toBe(true);
+
+    const ready = afterDraft('3p-ii');
+    expect(draftingNow(ready)).toBe(false);
+    for (let p = 0; p < 3; p++) {
+      const mine = pawnsOf(ready, p);
+      expect(mine.filter((c) => ready.kind[c] === SQUARE)).toHaveLength(1);
+      expect(mine.filter((c) => ready.kind[c] === CIRCLE)).toHaveLength(1);
+    }
+  });
+
+  it('兩種 II 盤式都是蛇行布子，而且不限牆數', () => {
+    for (const id of ['2p-ii', '3p-ii']) {
+      const { config } = setupById(id);
+      expect(config.wallBudget).toBe(0);
+      expect(config.allowStay).toBe(false);
+      // 蛇行：順序的後半是前半的倒影
+      const half = config.draftOrder.length / 2;
+      const front = config.draftOrder.slice(0, half);
+      const back = config.draftOrder.slice(half);
+      expect(back).toEqual([...front].reverse());
+    }
+  });
+
+  it('II 盤式裡沒有原版棋子', () => {
+    for (const id of ['2p-ii', '3p-ii']) {
+      const state = afterDraft(id);
+      for (let i = 0; i < state.owner.length; i++) {
+        if (state.owner[i] === -1) continue;
+        expect([SQUARE, CIRCLE]).toContain(state.kind[i]);
+      }
+    }
+  });
+});
+
+function seal(state: GameState, c: number, r: number, dir: number): void {
+  const w = wallAtSide(S, at(c, r), dir);
+  if (w >= 0) state.walls[w] = 1;
+}
+
+/** 在第 x 行與第 x+1 行之間築一道通到底的牆 */
+function vline(state: GameState, x: number): void {
+  for (let r = 0; r < S; r++) seal(state, x, r, DIR_E);
+}
+
+describe('平手改比最大單一領地', () => {
+  it('總分相同時，最大的一塊地比較大的人獲勝', () => {
+    const state = sandboxII([
+      [0, 0, 0, SQUARE],
+      [5, 0, 1, SQUARE],
+      [5, 6, 1, SQUARE],
+    ]);
+    // 左邊兩行切給 0 號（14 格一整塊），右邊兩行切給 1 號再從中間橫向剖開
+    vline(state, 1);
+    vline(state, 4);
+    seal(state, 5, 2, DIR_S);
+    seal(state, 6, 2, DIR_S);
+
+    const sc = score(state);
+    expect(sc.scores[0]).toBe(14);
+    expect(sc.scores[1]).toBe(14);
+
+    const areas = largestAreas(state);
+    expect(areas[0]).toBe(14);
+    expect(areas[1]).toBe(8); // 6 + 8，最大的那塊是 8
+
+    // 同分，但 0 號的單一領地比較大
+    expect(winners(state)).toEqual([0]);
+  });
+
+  it('總分與最大領地都相同才是真平手', () => {
+    const state = sandboxII([
+      [0, 0, 0, SQUARE],
+      [6, 0, 1, SQUARE],
+    ]);
+    // 左右各兩行，中間三行沒有人的棋子，算中立
+    vline(state, 1);
+    vline(state, 4);
+
+    const sc = score(state);
+    expect(sc.scores[0]).toBe(14);
+    expect(sc.scores[1]).toBe(14);
+    expect(sc.neutral).toBe(21);
+    expect(largestAreas(state)[0]).toBe(largestAreas(state)[1]);
+    expect(winners(state)).toEqual([0, 1]);
   });
 });

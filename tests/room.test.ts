@@ -126,8 +126,9 @@ describe('出手驗證', () => {
 
   it('廣播出去的棋譜重播後與伺服器盤面完全一致', () => {
     const { room, b } = roomWith();
+    // 布子是蛇行，同一個人可能連下兩手，所以要看實際輪到誰
     for (let i = 0; i < 6; i++) {
-      room.play(i % 2 === 0 ? 'client-a' : 'client-b', firstLegal(room));
+      room.play(room.state.current === 0 ? 'client-a' : 'client-b', firstLegal(room));
     }
     const msg = b.last;
     if (msg?.t !== 'sync') throw new Error('expected sync');
@@ -208,8 +209,9 @@ describe('電腦座位', () => {
 
     room.play('client-a', firstLegal(room));
     expect(room.state.current).toBe(1);
-    vi.advanceTimersByTime(3000);
-    expect(room.state.turn).toBe(2);
+    vi.advanceTimersByTime(5000);
+    // 蛇行布子下電腦可能連下兩手，重點是它確實動了、而且把球丟回給人
+    expect(room.state.turn).toBeGreaterThan(1);
     expect(room.state.current).toBe(0);
   });
 

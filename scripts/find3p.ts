@@ -9,6 +9,7 @@
  * 用法：npx tsx scripts/find3p.ts
  */
 import { applyMove, cellOf, createGame, score } from '../src/engine/index';
+import { WALL_BUDGET } from '../src/engine/setups';
 import type { GameConfig } from '../src/engine/index';
 import { AI_PROFILES, chooseMove, estimate } from '../src/ai/index';
 
@@ -41,7 +42,8 @@ function layoutFrom(a: number, b: number): number[][] | null {
 }
 
 function configOf(startPositions: number[][]): GameConfig {
-  return { size: S, playerCount: 3, maxSteps: 2, allowStay: true, startPositions };
+  // 三人盤沒有布子階段；牆數上限沿用正式設定，座位比較才跟實際對局一致
+  return { size: S, playerCount: 3, maxSteps: 2, allowStay: true, startPositions, draftOrder: [], wallBudget: WALL_BUDGET };
 }
 
 function openingSpread(groups: number[][]): number {

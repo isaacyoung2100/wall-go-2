@@ -5,6 +5,7 @@ import {
   applyMove,
   cellOf,
   createGame,
+  draftingNow,
   isLegalMove,
   isTerminal,
   legalMoves,
@@ -13,7 +14,7 @@ import {
   wallAtSide,
 } from '../src/engine';
 import type { GameState } from '../src/engine';
-import { AI_PROFILES, chooseMove, estimate } from '../src/ai';
+import { AI_PROFILES, chooseMove, estimate, evaluate } from '../src/ai';
 import type { AiProfile } from '../src/ai';
 
 const S = 7;
@@ -47,6 +48,8 @@ describe('領地估算', () => {
   // 位置是用 scripts/find3p.ts 搜出來的，這條測試確保它（和其他盤式）不會被改壞。
   it.each(SETUPS)('$label 開局時各方勢力完全均等', (setup) => {
     const state = createGame(setup.config);
+    // II 三人局開局盤上一枚棋都沒有（全靠布子），沒有「開局勢力」可比
+    if (state.owner.every((o) => o === -1)) return;
     const buf = new Array<number>(setup.playerCount).fill(0);
     estimate(state, buf);
     expect(new Set(buf).size).toBe(1);
@@ -64,6 +67,9 @@ describe('領地估算', () => {
           const moves = legalMoves(state);
           applyMove(state, moves[Math.floor(next() * moves.length)]);
         }
+        // 只有「所有區域都分乾淨」的結局才會跟估算一致。牆用完而結束的局面
+        // 盤上還留著兩方共存的區域，那些格子誰都不得分，估算卻會分給最近的一方。
+        if (!isTerminal(state)) continue;
         const buf = new Array<number>(setup.playerCount).fill(0);
         estimate(state, buf);
         expect(buf).toEqual(score(state).scores);
@@ -90,6 +96,8 @@ describe('AI 選步', () => {
       playerCount: 2,
       maxSteps: 2,
       allowStay: true,
+      draftOrder: [],
+      wallBudget: 0,
       startPositions: [[at(0, 0)], [at(6, 6)]],
     });
     state.walls[wallAtSide(S, at(0, 0), DIR_E)] = 1;
@@ -101,6 +109,8 @@ describe('AI 選步', () => {
       playerCount: 2,
       maxSteps: 2,
       allowStay: true,
+      draftOrder: [],
+      wallBudget: 0,
       startPositions: [[at(0, 0)], [at(6, 6)]],
     });
     sealed.walls[wallAtSide(S, at(0, 0), DIR_E)] = 1;
@@ -115,6 +125,8 @@ describe('AI 選步', () => {
       playerCount: 2,
       maxSteps: 2,
       allowStay: true,
+      draftOrder: [],
+      wallBudget: 0,
       startPositions: [[at(3, 6)], [at(5, 3)]],
     });
     for (let r = 0; r <= 5; r++) state.walls[wallAtSide(S, at(3, r), DIR_E)] = 1;
@@ -135,6 +147,8 @@ describe('AI 選步', () => {
       playerCount: 2,
       maxSteps: 2,
       allowStay: true,
+      draftOrder: [],
+      wallBudget: 0,
       startPositions: [[at(0, 0)], [at(6, 6)]],
     });
     state.walls[wallAtSide(S, at(0, 0), 2)] = 1; // 南側
@@ -209,5 +223,50 @@ describe('AI 對局強度', () => {
     const b = score(state);
     expect(b.contested).toBe(0);
     expect(b.scores.reduce((a, x) => a + x, 0) + b.neutral).toBe(49);
+  });
+});
+
+describe('評估函式的計分路徑', () => {
+  it('對局結束時 evaluate 填進 buf 的就是真正的分數', () => {
+    // evaluate 內部有一套不配置記憶體的計分（sealedInto），必須跟 engine 的
+    // score() 完全一致，否則 AI 會對已成定局的盤面給出錯誤的評價。
+    let checked = 0;
+    for (const setup of SETUPS) {
+      for (let seed = 1; seed <= 5; seed++) {
+        const state = createGame(setup.config);
+        const next = rngFrom(seed * 104729);
+        while (!state.finished) {
+          const moves = legalMoves(state);
+          applyMove(state, moves[Math.floor(next() * moves.length)]);
+        }
+        const buf = new Array<number>(setup.playerCount).fill(0);
+        evaluate(state, 0, buf);
+        expect(buf).toEqual(score(state).scores);
+        checked++;
+      }
+    }
+    expect(checked).toBe(SETUPS.length * 5);
+  });
+
+  it('牆還很多時相信估算，牆用完時只相信已經封好的地', () => {
+    const state = createGame(setupById('2p4').config);
+    while (draftingNow(state)) applyMove(state, legalMoves(state)[0]);
+
+    const budget = state.config.wallBudget;
+    const buf = new Array<number>(2).fill(0);
+    const est = new Array<number>(2).fill(0);
+    const sealed = score(state).scores;
+    estimate(state, est);
+
+    // 開局：牆還是滿的，評估值應該貼近純估算
+    evaluate(state, 0, buf);
+    expect(buf[0]).toBeCloseTo(est[0], 5);
+
+    // 把兩邊的牆都當成用光：評估值應該退回實際已封的領地
+    state.wallsUsed[0] = budget;
+    state.wallsUsed[1] = budget;
+    evaluate(state, 0, buf);
+    expect(buf[0]).toBeCloseTo(sealed[0], 5);
+    expect(buf[1]).toBeCloseTo(sealed[1], 5);
   });
 });

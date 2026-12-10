@@ -1,5 +1,30 @@
 import type { Cell, WallId } from './types';
 
+/**
+ * 「這回合不蓋牆」的牆編號。只有布子階段會用到。
+ *
+ * 刻意用一個超出任何盤面範圍的正整數，而不是 -1：線上對戰的 firestore.rules
+ * 要求棋步的三個欄位都 >= 0，用正整數就不必請使用者重貼規則。
+ * 行棋階段送這個值會被 legalWalls 的白名單擋下來，所以不會變成漏洞。
+ */
+export const NO_WALL = 9999;
+
+/**
+ * 棋子種類。
+ *
+ * 原版牆壁圍棋的棋子沒有種類之分，一律是 CLASSIC（最多走兩格、可轉彎、可原地不動）。
+ * 續作「牆壁圍棋 II」才分方形與圓形，兩者走法完全不同，見 reachable。
+ */
+export const CLASSIC = 0;
+export const SQUARE = 1;
+export const CIRCLE = 2;
+export type PieceKind = 0 | 1 | 2;
+
+/** 某個方向左右各轉 90 度之後的方向 */
+export function turns(dir: number): [number, number] {
+  return [(dir + 1) % DIR_COUNT, (dir + 3) % DIR_COUNT];
+}
+
 /** 四個方向：北、東、南、西 */
 export const DIR_COUNT = 4;
 export const DIR_N = 0;

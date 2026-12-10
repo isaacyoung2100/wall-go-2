@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { CloudSession } from '../src/session/cloud';
 import { FakeStore } from './fake-store';
-import { legalMoves } from '../src/engine/game';
+import { draftingNow, legalMoves, pawnsOf } from '../src/engine/game';
+import { NO_WALL } from '../src/engine/board';
 import { setupById } from '../src/engine/setups';
 
 /** 等所有已排入的 microtask 跑完（FakeStore 的 Promise 都是立即解決的） */
@@ -150,14 +151,56 @@ describe('CloudSession 對局同步', () => {
     const b = await guest(store, code);
     await flush();
 
+    // 不能假設一定是輪流：布子階段的順序由 draftOrder 決定，可能是蛇行
     for (let i = 0; i < 4; i++) {
-      const turn = i % 2 === 0 ? a : b;
+      const turn = a.view().game.current === 0 ? a : b;
       const move = legalMoves(turn.view().game)[0];
       turn.submit(move);
       await flush();
     }
 
     expect(store.movesOf(code).map((m) => m.i)).toEqual([0, 1, 2, 3]);
+    a.dispose();
+    b.dispose();
+  });
+
+  it('布子階段也能完整同步，布完後兩邊都進到行棋', async () => {
+    const store = new FakeStore();
+    const a = await host(store, '2p4');
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+
+    expect(draftingNow(a.view().game)).toBe(true);
+
+    // 走完整個布子階段
+    while (draftingNow(a.view().game)) {
+      const turn = a.view().game.current === 0 ? a : b;
+      const move = legalMoves(turn.view().game)[0];
+      // 布子是「原地放子、不蓋牆」，這個編碼要原封不動傳過去才重播得出來
+      expect(move.from).toBe(move.to);
+      expect(move.wall).toBe(NO_WALL);
+      turn.submit(move);
+      await flush();
+    }
+
+    // 兩邊重播出完全一樣的盤面
+    expect(draftingNow(b.view().game)).toBe(false);
+    expect([...b.view().game.owner]).toEqual([...a.view().game.owner]);
+    expect(b.view().game.current).toBe(a.view().game.current);
+    for (let p = 0; p < 2; p++) {
+      expect(pawnsOf(a.view().game, p)).toHaveLength(setupById('2p4').pawnsPerPlayer);
+    }
+
+    // 接著下一步真的行棋，牆也要同步過去
+    const mover = a.view().game.current === 0 ? a : b;
+    const play = legalMoves(mover.view().game)[0];
+    expect(play.wall).not.toBe(NO_WALL);
+    mover.submit(play);
+    await flush();
+
+    expect([...b.view().game.walls]).toEqual([...a.view().game.walls]);
+    expect(b.view().game.walls[play.wall]).toBe(1);
     a.dispose();
     b.dispose();
   });

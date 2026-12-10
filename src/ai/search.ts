@@ -27,7 +27,8 @@ export interface AiProfile {
 export const AI_PROFILES: Record<Difficulty, AiProfile> = {
   easy: { id: 'easy', label: '簡單', depth: 1, beam: 999, budgetMs: 200, noise: 3 },
   normal: { id: 'normal', label: '普通', depth: 2, beam: 16, budgetMs: 900, noise: 1 },
-  // 實測每步平均 ~170ms、最久 ~390ms；預算只是遇到病態盤面時的保險絲
+  // 實測每步平均 ~300ms、最久 ~730ms（評估函式要同時算勢力範圍與已封領地）；
+  // 預算只是遇到病態盤面時的保險絲
   hard: { id: 'hard', label: '困難', depth: 4, beam: 12, budgetMs: 1200, noise: 0 },
 };
 

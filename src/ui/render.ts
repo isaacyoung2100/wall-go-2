@@ -1,5 +1,5 @@
 import type { Cell, GameState, Move, WallId } from '../engine/types';
-import { geometry } from '../engine/board';
+import { CLASSIC, SQUARE, geometry } from '../engine/board';
 import { COLORS, themeOf } from './theme';
 import type { BoardLayout, Rect } from './layout';
 import { cellCenter, cellRect, wallRect } from './layout';
@@ -204,7 +204,7 @@ function drawPawns(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: nu
     ctx.lineTo(to.x, to.y);
     ctx.stroke();
     ctx.setLineDash([]);
-    drawPawn(ctx, from.x, from.y, radius, game.current, { ghost: true });
+    drawPawn(ctx, from.x, from.y, radius, game.current, game.kind[view.selected], { ghost: true });
   }
 
   for (let cell = 0; cell < cellCount; cell++) {
@@ -212,13 +212,39 @@ function drawPawns(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: nu
     if (owner === -1) continue;
     if (view.pendingTo !== null && cell === view.selected) continue;
     const { x, y } = cellCenter(l, cell);
-    drawPawn(ctx, x, y, radius, owner, { selected: cell === view.selected && view.pendingTo === null });
+    drawPawn(ctx, x, y, radius, owner, game.kind[cell], {
+      selected: cell === view.selected && view.pendingTo === null,
+    });
   }
 
   if (view.pendingTo !== null) {
     const { x, y } = cellCenter(l, view.pendingTo);
-    drawPawn(ctx, x, y, radius, game.current, { selected: true });
+    // 還沒落定，棋子本體仍在 selected 上，所以種類要從那裡取
+    const kind = view.selected === null ? CLASSIC : game.kind[view.selected];
+    drawPawn(ctx, x, y, radius, game.current, kind, { selected: true });
   }
+}
+
+/**
+ * 棋子的輪廓。方形棋子畫圓角方形，圓形與原版棋子畫圓。
+ *
+ * 方形的半邊長刻意比圓的半徑小一點，這樣兩種棋子擺在一起看起來差不多大
+ * ——同樣尺寸的話，方形的面積會比圓大三成，視覺上會重得多。
+ */
+function pawnPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  radius: number,
+  kind: number,
+): void {
+  if (kind === SQUARE) {
+    const half = radius * 0.86;
+    path(ctx, { x: x - half, y: y - half, w: half * 2, h: half * 2 }, half * 0.3);
+    return;
+  }
+  ctx.beginPath();
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
 }
 
 function drawPawn(
@@ -227,12 +253,12 @@ function drawPawn(
   y: number,
   radius: number,
   player: number,
+  kind: number,
   opts: { selected?: boolean; ghost?: boolean } = {},
 ): void {
   const theme = themeOf(player);
   if (opts.ghost) {
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    pawnPath(ctx, x, y, radius, kind);
     ctx.strokeStyle = theme.soft;
     ctx.lineWidth = 2;
     ctx.setLineDash([3, 3]);
@@ -246,19 +272,18 @@ function drawPawn(
     ctx.shadowColor = theme.base;
     ctx.shadowBlur = radius * 0.9;
   }
-  ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  pawnPath(ctx, x, y, radius, kind);
   ctx.fillStyle = theme.base;
   ctx.fill();
   ctx.restore();
 
+  // 左上角的高光，讓棋子看起來是立體的
   ctx.beginPath();
   ctx.arc(x - radius * 0.28, y - radius * 0.32, radius * 0.34, 0, Math.PI * 2);
   ctx.fillStyle = 'rgba(255,255,255,0.35)';
   ctx.fill();
 
-  ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  pawnPath(ctx, x, y, radius, kind);
   ctx.strokeStyle = opts.selected ? '#ffffff' : 'rgba(0,0,0,0.35)';
   ctx.lineWidth = opts.selected ? 2.5 : 1.5;
   ctx.stroke();

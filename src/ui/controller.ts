@@ -1,5 +1,18 @@
 import type { Cell, GameState, Move, WallId } from '../engine/types';
-import { SETUPS, components, legalWalls, reachable, score, winners } from '../engine';
+import {
+  CIRCLE,
+  NO_WALL,
+  SQUARE,
+  SETUPS,
+  components,
+  draftingNow,
+  isTerminal,
+  legalWalls,
+  reachable,
+  score,
+  wallsLeft,
+  winners,
+} from '../engine';
 import { AI_PROFILES, estimate, influenceMap } from '../ai';
 import type { Difficulty } from '../ai';
 import { normalizeRoomCode } from '../net/protocol';
@@ -271,6 +284,15 @@ export class Controller {
     if (!this.myTurn) return;
     const { x, y } = this.pointerPos(ev);
 
+    // 布子階段只有一個動作：點空格放子。沒有「選子 → 移動 → 蓋牆」那三步。
+    if (draftingNow(this.game)) {
+      const cell = cellAtPoint(this.layout, x, y);
+      if (cell >= 0 && this.game.owner[cell] === -1) {
+        this.commit({ from: cell, to: cell, wall: NO_WALL });
+      }
+      return;
+    }
+
     if (this.pendingTo !== null) {
       const wall = wallAtPoint(this.layout, this.wallChoices, x, y);
       if (wall >= 0) {
@@ -342,8 +364,27 @@ export class Controller {
     const view = this.session.view();
     this.seenTurn = view.game.turn;
     this.seenMode = view.mode;
+    this.syncDraftHighlight(view);
     this.updateHud(view);
     this.render();
+  }
+
+  /**
+   * 布子階段輪到我的時候，把所有空格點亮，讓人一眼看出哪裡能放。
+   * 借用 reachCells 這個既有的「可落點」通道，不必動到繪圖那一層。
+   */
+  private syncDraftHighlight(view: SessionView): void {
+    const game = view.game;
+    if (draftingNow(game) && !game.finished && view.seats[game.current]?.mine && !view.thinking) {
+      const cells: Cell[] = [];
+      for (let i = 0; i < game.owner.length; i++) if (game.owner[i] === -1) cells.push(i);
+      this.reachCells = cells;
+      this.wallChoices = [];
+      this.selected = null;
+      this.pendingTo = null;
+    } else if (draftingNow(game)) {
+      this.clearSelection();
+    }
   }
 
   private render(): void {
@@ -446,9 +487,21 @@ export class Controller {
     if (kind === 'ai') return '電腦思考中…';
     if (kind === 'remote') return '等待對手出手…';
     if (!view.seats[view.game.current]?.mine) return '等待這一方出手…';
+    if (draftingNow(view.game)) {
+      const game = view.game;
+      const mine = game.config.draftOrder.filter((p, i) => i >= game.turn && p === game.current).length;
+      // 本機多人輪流下的時候每個座位都是「我」，所以用 nameOf 才分得出是誰要放
+      const who = this.nameOf(view, game.current);
+      return `布子階段：點任一空格放下${kindName(game.config.draftKinds?.[game.turn])}（${who}還要放 ${mine} 枚）`;
+    }
     if (this.pendingTo !== null) return '選一道牆蓋下去（點旁邊可取消）';
-    if (this.selected !== null) return '點亮起的格子移動，或再點一次棋子表示原地不動';
-    return '點自己的棋子開始';
+    if (this.selected !== null) {
+      const kindOfSelected = view.game.kind[this.selected];
+      if (kindOfSelected === SQUARE) return '方形：直線走 1 或 2 格，不能轉彎';
+      if (kindOfSelected === CIRCLE) return '圓形：走一格，可以再轉 90 度走一格';
+      return '點亮起的格子移動，或再點一次棋子表示原地不動';
+    }
+    return view.game.config.allowStay ? '點自己的棋子開始' : '點自己的棋子開始（這個盤式不能原地不動）';
   }
 
   private renderScores(view: SessionView, scores: number[], est: number[]): void {
@@ -464,6 +517,18 @@ export class Controller {
       const badge = document.createElement('small');
       badge.textContent = this.seatBadge(seat.kind, seat.difficulty);
       who.append(badge);
+
+      // 牆是有限資源，剩幾道會直接影響還能圍多少地，所以放在名字旁邊
+      const left = wallsLeft(view.game, index);
+      if (Number.isFinite(left)) {
+        const tag = document.createElement('small');
+        tag.className = 'walls-left';
+        // 牆用完的人會被跳過，直接寫出來，不然會看不懂為什麼輪不到他
+        tag.title = left > 0 ? '這一方整局還能蓋幾道牆' : '牆用完了，每個回合都必須蓋一道牆，所以這一方不能再出手';
+        tag.textContent = left > 0 ? ` 牆 ${left}` : ' 牆用完';
+        if (left <= 3) tag.classList.add('low');
+        who.append(tag);
+      }
 
       const num = document.createElement('span');
       num.className = 'num';
@@ -566,7 +631,12 @@ export class Controller {
     const names = win.map((p) => this.nameOf(view, p)).join('、');
     const headline = win.length > 1 ? `平手：${names}` : `${names} 獲勝`;
     this.el.status.textContent = headline;
-    this.el.hint.textContent = `共 ${game.turn} 回合 · 中立 ${neutral} 格`;
+    // 收盤的理由有兩種，差很多：圍完是把地分乾淨，牆用完則會留下誰都拿不到的爭議區
+    const contested = score(game).contested;
+    const reason = isTerminal(game) ? '全部圍完' : '牆用完';
+    this.el.hint.textContent =
+      `${reason} · 共 ${game.turn} 回合 · 中立 ${neutral} 格` +
+      (contested > 0 ? ` · 未分出 ${contested} 格（不計分）` : '');
     this.el.result.classList.remove('hidden');
     const card = document.createElement('div');
     card.className = 'result-card';
@@ -628,4 +698,11 @@ export function mount(): Controller {
     netStatus: pick('netStatus'),
     netNotice: pick('netNotice'),
   });
+}
+
+/** 棋子種類的中文名稱，用在布子階段的提示上 */
+function kindName(kind: number | undefined): string {
+  if (kind === SQUARE) return '方形棋子';
+  if (kind === CIRCLE) return '圓形棋子';
+  return '棋子';
 }

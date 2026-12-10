@@ -1,6 +1,8 @@
 /** 用較大的樣本複驗三人開局候選。用法：npx tsx scripts/verify3p.ts */
 import { applyMove, cellOf, createGame, score } from '../src/engine/index';
-import type { Difficulty, GameConfig } from '../src/ai/index';
+import { WALL_BUDGET } from '../src/engine/setups';
+import type { GameConfig } from '../src/engine/index';
+import type { Difficulty } from '../src/ai/index';
 import { AI_PROFILES, chooseMove } from '../src/ai/index';
 
 const S = 7;
@@ -13,7 +15,15 @@ const CANDIDATES: Array<{ name: string; groups: number[][] }> = [
 ];
 
 function run(groups: number[][], diff: Difficulty, games: number) {
-  const config: GameConfig = { size: S, playerCount: 3, maxSteps: 2, allowStay: true, startPositions: groups };
+  const config: GameConfig = {
+    size: S,
+    playerCount: 3,
+    maxSteps: 2,
+    allowStay: true,
+    startPositions: groups,
+    draftOrder: [],
+    wallBudget: WALL_BUDGET,
+  };
   const totals = [0, 0, 0];
   const wins = [0, 0, 0];
   let neutral = 0;

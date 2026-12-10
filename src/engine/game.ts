@@ -1,5 +1,5 @@
 import type { Cell, Component, GameConfig, GameState, Move, PlayerId, ScoreBreakdown, WallId } from './types';
-import { DIR_COUNT, geometry } from './board';
+import { CIRCLE, CLASSIC, DIR_COUNT, NO_WALL, SQUARE, geometry, turns } from './board';
 
 interface Scratch {
   stamp: Int32Array;
@@ -29,19 +29,23 @@ function scratchFor(cellCount: number): Scratch {
 export function createGame(config: GameConfig): GameState {
   const geo = geometry(config.size);
   const owner = new Int8Array(geo.cellCount).fill(-1);
+  const kind = new Int8Array(geo.cellCount).fill(-1);
   config.startPositions.forEach((cells, player) => {
-    for (const cell of cells) {
+    cells.forEach((cell, i) => {
       if (cell < 0 || cell >= geo.cellCount) throw new Error(`start cell out of range: ${cell}`);
       if (owner[cell] !== -1) throw new Error(`duplicate start cell: ${cell}`);
       owner[cell] = player;
-    }
+      kind[cell] = config.startKinds?.[player]?.[i] ?? CLASSIC;
+    });
   });
   return {
     config,
     owner,
+    kind,
     walls: new Uint8Array(geo.wallCount),
     wallOwner: new Int8Array(geo.wallCount).fill(-1),
-    current: 0,
+    wallsUsed: new Int16Array(config.playerCount),
+    current: config.draftOrder.length > 0 ? config.draftOrder[0] : 0,
     turn: 0,
     finished: false,
     history: [],
@@ -52,13 +56,39 @@ export function cloneState(state: GameState): GameState {
   return {
     config: state.config,
     owner: state.owner.slice(),
+    kind: state.kind.slice(),
     walls: state.walls.slice(),
     wallOwner: state.wallOwner.slice(),
+    wallsUsed: state.wallsUsed.slice(),
     current: state.current,
     turn: state.turn,
     finished: state.finished,
     history: state.history.slice(),
   };
+}
+
+/**
+ * 還在布子階段嗎。
+ *
+ * 用 turn 跟 draftOrder 的長度比，不另外存狀態：這樣重播、悔棋、clone 都
+ * 不可能讓階段跟棋譜對不上。
+ */
+export function draftingNow(state: GameState): boolean {
+  return state.turn < state.config.draftOrder.length;
+}
+
+/** 這位玩家還剩幾道牆可蓋；沒有上限時回傳 Infinity */
+export function wallsLeft(state: GameState, player: PlayerId): number {
+  const budget = state.config.wallBudget;
+  if (budget <= 0) return Infinity;
+  return Math.max(0, budget - state.wallsUsed[player]);
+}
+
+/** 布子階段中，所有還能放子的空格 */
+function emptyCells(state: GameState): Cell[] {
+  const out: Cell[] = [];
+  for (let i = 0; i < state.owner.length; i++) if (state.owner[i] === -1) out.push(i);
+  return out;
 }
 
 export function pawnsOf(state: GameState, player: PlayerId): Cell[] {
@@ -68,12 +98,79 @@ export function pawnsOf(state: GameState, player: PlayerId): Cell[] {
   return out;
 }
 
+/** 從 cell 往 dir 踏一格；被牆擋、出界或已經有棋子就回傳 -1 */
+function step(state: GameState, cell: Cell, dir: number): Cell {
+  const geo = geometry(state.config.size);
+  const at = cell * DIR_COUNT + dir;
+  const nb = geo.neighbor[at];
+  if (nb < 0) return -1;
+  if (state.walls[geo.edgeWall[at]]) return -1;
+  if (state.owner[nb] !== -1) return -1;
+  return nb;
+}
+
 /**
- * 從 from 出發、在 maxSteps 步內可抵達的所有格子。
- * 牆阻擋通行；其他棋子既不能穿過也不能落在上面。
- * 允許原地不動時，結果會包含 from 本身。
+ * 方形棋子：直線走 1 或 2 格，不能轉彎、不能原地不動。
+ * 走兩格時中間那格也必須是空的、路上不能有牆（step 兩次就自然檢查到了）。
+ */
+function squareMoves(state: GameState, from: Cell): Cell[] {
+  const out: Cell[] = [];
+  for (let dir = 0; dir < DIR_COUNT; dir++) {
+    const one = step(state, from, dir);
+    if (one < 0) continue;
+    out.push(one);
+    const two = step(state, one, dir);
+    if (two >= 0) out.push(two);
+  }
+  return out;
+}
+
+/**
+ * 圓形棋子：走一格，然後可以選擇左轉或右轉再走一格。
+ *
+ * 所以可達格是四個正交鄰格加四個斜角，永遠走不到直線兩格。
+ * 斜角有「先直後橫」與「先橫後直」兩條路徑，只要其中一條通就到得了，
+ * 兩條都被擋才真的不通——所以要四個方向都試完，不能一條路不通就放棄。
+ */
+function circleMoves(state: GameState, from: Cell): Cell[] {
+  const geo = geometry(state.config.size);
+  const sc = scratchFor(geo.cellCount);
+  sc.counter++;
+  const mark = sc.counter;
+  const out: Cell[] = [];
+
+  for (let dir = 0; dir < DIR_COUNT; dir++) {
+    const one = step(state, from, dir);
+    if (one < 0) continue;
+    if (sc.stamp[one] !== mark) {
+      sc.stamp[one] = mark;
+      out.push(one);
+    }
+    for (const t of turns(dir)) {
+      const two = step(state, one, t);
+      if (two < 0 || sc.stamp[two] === mark) continue;
+      sc.stamp[two] = mark;
+      out.push(two);
+    }
+  }
+  return out;
+}
+
+/**
+ * 某枚棋子這一步能走到哪些格子。
+ *
+ * 原版（CLASSIC）：maxSteps 步內的廣度優先搜尋，可轉彎，allowStay 時含原地。
+ * II 的方形與圓形各有自己的走法，而且都不能原地不動。
  */
 export function reachable(state: GameState, from: Cell): Cell[] {
+  const kind = state.kind[from];
+  if (kind === SQUARE) return squareMoves(state, from);
+  if (kind === CIRCLE) return circleMoves(state, from);
+  return classicMoves(state, from);
+}
+
+/** 原版走法：maxSteps 步內可達，牆阻擋，棋子不能穿過也不能疊上去 */
+function classicMoves(state: GameState, from: Cell): Cell[] {
   const { size, maxSteps, allowStay } = state.config;
   const geo = geometry(size);
   const { neighbor, edgeWall } = geo;
@@ -130,9 +227,22 @@ export function legalWalls(state: GameState, cell: Cell): WallId[] {
  * 證明：若落點與起點不同，最後一步必定穿過一條未蓋牆的邊，那條邊就是落點的
  * 一個可蓋位置；若落點等於起點（原地不動），則起點四邊全封時棋子根本無法行動，
  * 此時該棋子不產生任何合法回合。因此不存在「什麼都沒改變」的空回合，
- * 牆的總數每回合嚴格 +1，盤面最多 (size-1)*size*2 道牆，故對局必然結束。
+ * 牆的總數每回合嚴格 +1。
+ *
+ * 再加上 wallBudget：牆用完的人沒有合法回合，所有人都用完時 applyMove 會收盤，
+ * 所以行棋階段最長是 playerCount * wallBudget 回合（沒設上限時則是盤面的
+ * (size-1)*size*2 道牆）。布子階段長度固定為 draftOrder.length。
+ * 兩段都有界，故對局必然結束。
  */
 export function legalMoves(state: GameState, player: PlayerId = state.current): Move[] {
+  if (draftingNow(state)) {
+    // 布子階段：只有輪到的人能放，任何空格都行
+    if (player !== state.config.draftOrder[state.turn]) return [];
+    return emptyCells(state).map((cell) => ({ from: cell, to: cell, wall: NO_WALL }));
+  }
+  // 牆用完就沒有合法回合——每個回合都必須蓋一道牆，蓋不出來就不能走
+  if (wallsLeft(state, player) <= 0) return [];
+
   const out: Move[] = [];
   for (const from of pawnsOf(state, player)) {
     for (const to of reachable(state, from)) {
@@ -144,6 +254,12 @@ export function legalMoves(state: GameState, player: PlayerId = state.current): 
 
 /** 與 legalMoves().length > 0 等價，但不實際展開所有回合 */
 export function hasLegalMove(state: GameState, player: PlayerId): boolean {
+  if (draftingNow(state)) {
+    if (player !== state.config.draftOrder[state.turn]) return false;
+    return state.owner.some((o) => o === -1);
+  }
+  if (wallsLeft(state, player) <= 0) return false;
+
   const geo = geometry(state.config.size);
   const { allowStay } = state.config;
   for (const cell of pawnsOf(state, player)) {
@@ -164,6 +280,16 @@ export function hasLegalMove(state: GameState, player: PlayerId): boolean {
 
 export function isLegalMove(state: GameState, move: Move, player: PlayerId = state.current): boolean {
   if (state.finished) return false;
+
+  if (draftingNow(state)) {
+    if (player !== state.config.draftOrder[state.turn]) return false;
+    if (move.from !== move.to) return false;
+    if (move.wall !== NO_WALL) return false;
+    if (move.to < 0 || move.to >= state.owner.length) return false;
+    return state.owner[move.to] === -1;
+  }
+  if (wallsLeft(state, player) <= 0) return false;
+
   if (move.from < 0 || move.from >= state.owner.length) return false;
   if (state.owner[move.from] !== player) return false;
   if (!reachable(state, move.from).includes(move.to)) return false;
@@ -174,24 +300,41 @@ export interface Undo {
   move: Move;
   prevCurrent: PlayerId;
   prevFinished: boolean;
+  /** 這一步是布子還是行棋。還原時不能從棋譜重算，因為階段取決於當下的 turn */
+  placed: boolean;
 }
 
 /** 就地套用一步（供 AI 搜尋使用），回傳可還原的資訊 */
 export function applyMove(state: GameState, move: Move): Undo {
-  const undo: Undo = { move, prevCurrent: state.current, prevFinished: state.finished };
-  const player = state.owner[move.from];
+  const placed = draftingNow(state);
+  const undo: Undo = { move, prevCurrent: state.current, prevFinished: state.finished, placed };
 
-  if (move.to !== move.from) {
-    state.owner[move.from] = -1;
-    state.owner[move.to] = player;
-  }
-  if (move.wall >= 0) {
-    state.walls[move.wall] = 1;
-    state.wallOwner[move.wall] = player;
+  if (placed) {
+    state.owner[move.to] = state.current;
+    state.kind[move.to] = state.config.draftKinds?.[state.turn] ?? CLASSIC;
+  } else {
+    const player = state.owner[move.from];
+    if (move.to !== move.from) {
+      state.owner[move.from] = -1;
+      state.owner[move.to] = player;
+      state.kind[move.to] = state.kind[move.from];
+      state.kind[move.from] = -1;
+    }
+    if (move.wall >= 0 && move.wall < state.walls.length) {
+      state.walls[move.wall] = 1;
+      state.wallOwner[move.wall] = player;
+      state.wallsUsed[player]++;
+    }
   }
 
   state.turn++;
   state.history.push(move);
+
+  // 布子階段的輪序由 draftOrder 指定，結束後才回到一般輪序
+  if (draftingNow(state)) {
+    state.current = state.config.draftOrder[state.turn];
+    return undo;
+  }
 
   if (isTerminal(state)) {
     state.finished = true;
@@ -203,6 +346,7 @@ export function applyMove(state: GameState, move: Move): Undo {
       guard++;
     }
     if (guard >= state.config.playerCount) {
+      // 所有人都動不了（牆用完或被封死），對局結束
       state.finished = true;
     } else {
       state.current = next;
@@ -213,14 +357,24 @@ export function applyMove(state: GameState, move: Move): Undo {
 
 export function undoMove(state: GameState, undo: Undo): void {
   const { move } = undo;
-  if (move.wall >= 0) {
-    state.walls[move.wall] = 0;
-    state.wallOwner[move.wall] = -1;
-  }
-  if (move.to !== move.from) {
-    const player = state.owner[move.to];
+  if (undo.placed) {
     state.owner[move.to] = -1;
-    state.owner[move.from] = player;
+    state.kind[move.to] = -1;
+  } else {
+    if (move.wall >= 0 && move.wall < state.walls.length) {
+      // 先用 wallOwner 把牆數還回去，再清掉擁有者
+      const builder = state.wallOwner[move.wall];
+      if (builder >= 0) state.wallsUsed[builder]--;
+      state.walls[move.wall] = 0;
+      state.wallOwner[move.wall] = -1;
+    }
+    if (move.to !== move.from) {
+      const player = state.owner[move.to];
+      state.owner[move.to] = -1;
+      state.owner[move.from] = player;
+      state.kind[move.from] = state.kind[move.to];
+      state.kind[move.to] = -1;
+    }
   }
   state.turn--;
   state.history.pop();
@@ -275,6 +429,8 @@ export function components(state: GameState): { compOf: Int32Array; list: Compon
 
 /** 所有區域都只剩單一玩家的棋子時，勝負已定，遊戲結束 */
 export function isTerminal(state: GameState): boolean {
+  // 布子還沒結束就不可能分出勝負，也不該提早收盤
+  if (draftingNow(state)) return false;
   const { list } = components(state);
   for (const comp of list) if (comp.owners.length > 1) return false;
   return true;
@@ -292,14 +448,33 @@ export function score(state: GameState): ScoreBreakdown {
   return { scores, contested, neutral };
 }
 
+/** 每位玩家獨佔的區域中，最大的一塊有幾格 */
+export function largestAreas(state: GameState): number[] {
+  const out = new Array<number>(state.config.playerCount).fill(0);
+  for (const comp of components(state).list) {
+    if (comp.owners.length !== 1) continue;
+    const p = comp.owners[0];
+    if (comp.cells.length > out[p]) out[p] = comp.cells.length;
+  }
+  return out;
+}
+
+/**
+ * 總領地最多的人獲勝；同分時先比最大的單一領地，還是一樣才真的是平手。
+ * 回傳多於一人就表示平手。
+ */
 export function winners(state: GameState): PlayerId[] {
   const { scores } = score(state);
   const best = Math.max(...scores);
-  const out: PlayerId[] = [];
+  const tied: PlayerId[] = [];
   scores.forEach((s, p) => {
-    if (s === best) out.push(p);
+    if (s === best) tied.push(p);
   });
-  return out;
+  if (tied.length <= 1) return tied;
+
+  const largest = largestAreas(state);
+  const bestArea = Math.max(...tied.map((p) => largest[p]));
+  return tied.filter((p) => largest[p] === bestArea);
 }
 
 export function moveKey(move: Move): string {
