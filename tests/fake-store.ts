@@ -82,6 +82,17 @@ export class FakeStore implements RoomStore {
     this.notifyRoom(code);
   }
 
+  /** 測試可以觀察哪些房間被刪過 */
+  deleted: string[] = [];
+
+  async deleteRoom(code: string): Promise<void> {
+    this.deleted.push(code);
+    this.rooms.delete(code);
+    this.moves.delete(code);
+    this.notifyRoom(code);
+    this.notifyMoves(code);
+  }
+
   async resetMoves(code: string): Promise<void> {
     this.moves.set(code, []);
     const room = this.rooms.get(code);

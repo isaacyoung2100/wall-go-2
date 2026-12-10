@@ -350,3 +350,69 @@ describe('CloudSession 電腦對手', () => {
     p2.dispose();
   });
 });
+
+describe('房主離開時自動清掉空房', () => {
+  it('沒人來、也沒下過棋，房間會跟著消失', async () => {
+    const store = new FakeStore();
+    const p0 = await host(store);
+    const code = p0.view().roomCode!;
+    expect(await store.getRoom(code)).not.toBeNull();
+
+    p0.dispose();
+    await flush();
+
+    expect(store.deleted).toEqual([code]);
+    expect(await store.getRoom(code)).toBeNull();
+  });
+
+  it('已經有人加入就不刪——否則對方的畫面會整個消失', async () => {
+    const store = new FakeStore();
+    const p0 = await host(store);
+    const code = p0.view().roomCode!;
+    const p1 = await guest(store, code);
+    await flush();
+
+    p0.dispose();
+    await flush();
+
+    expect(store.deleted).toEqual([]);
+    expect(await store.getRoom(code)).not.toBeNull();
+    p1.dispose();
+  });
+
+  it('下過棋就不刪——那是一局有內容的對局', async () => {
+    const store = new FakeStore();
+    const p0 = await host(store);
+    const code = p0.view().roomCode!;
+    const p1 = await guest(store, code);
+    await flush();
+
+    const cur = p0.view().game.current;
+    const sessions = [p0, p1];
+    sessions[cur].submit(legalMoves(p0.view().game)[0]);
+    await flush();
+    p1.dispose();
+    await flush();
+
+    p0.dispose();
+    await flush();
+
+    expect(store.deleted).toEqual([]);
+    expect(await store.getRoom(code)).not.toBeNull();
+  });
+
+  it('不是房主的人離開，不會把別人的房間刪掉', async () => {
+    const store = new FakeStore();
+    const p0 = await host(store);
+    const code = p0.view().roomCode!;
+    const p1 = await guest(store, code);
+    await flush();
+
+    p1.dispose();
+    await flush();
+
+    expect(store.deleted).toEqual([]);
+    expect(await store.getRoom(code)).not.toBeNull();
+    p0.dispose();
+  });
+});

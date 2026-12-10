@@ -307,7 +307,32 @@ export class CloudSession extends BaseSession {
     this.dispose();
   }
 
+  /**
+   * 房主離開一間「沒人來、也還沒下過棋」的房間時，順手把它刪掉。
+   *
+   * 不這樣做的話，每按一次「建立房間」就會在資料庫裡留下一筆永遠清不掉的文件
+   * ——試開的、朋友沒來的、按錯的，全部堆著。
+   *
+   * 三個條件缺一不可，因為刪掉是不可逆的：
+   * - 我是房主：別人的房間不歸我管。
+   * - 一步棋都還沒下：下過就是有內容的對局，不能因為有人離開就消失。
+   * - 沒有別人佔著座位：有人在等我，刪掉會讓對方的畫面整個消失。
+   *
+   * 失敗就算了（例如舊版規則還沒放行刪除）——房間留著頂多是佔一點空間，
+   * 為了清垃圾而讓「離開房間」這個動作失敗或卡住才是本末倒置。
+   */
+  private deleteIfAbandoned(): void {
+    const code = this.code;
+    const room = this.room;
+    if (!code || !room || !this.isHost) return;
+    if (this.serverMoves.length > 0) return;
+    if (room.seats.some((s) => s.owner !== null && s.owner !== this.me)) return;
+    void this.store.deleteRoom(code).catch(() => {});
+  }
+
   override dispose(): void {
+    // 要趕在把狀態清掉之前判斷，不然就不知道自己是不是房主了
+    this.deleteIfAbandoned();
     this.disposed = true;
     if (this.aiTimer !== null) clearTimeout(this.aiTimer);
     this.aiTimer = null;

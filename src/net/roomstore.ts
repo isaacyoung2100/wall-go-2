@@ -65,4 +65,11 @@ export interface RoomStore {
   updateRoom(code: string, patch: Partial<RoomDoc>): Promise<void>;
   /** 清空棋譜，重新開局 */
   resetMoves(code: string): Promise<void>;
+  /**
+   * 整間房連同棋譜一起刪掉。
+   *
+   * 只有房主做得到（Firestore 版由規則把關）。沒有這個方法的話，每一局線上
+   * 對戰都會在資料庫裡永遠留下一筆文件，誰也清不掉，只會一直累積。
+   */
+  deleteRoom(code: string): Promise<void>;
 }

@@ -39,6 +39,12 @@ export class DemoStore implements RoomStore {
     }
   }
 
+  private remove(key: string): void {
+    localStorage.removeItem(PREFIX + key);
+    this.channel?.postMessage(key);
+    this.fire();
+  }
+
   private write(key: string, value: unknown): void {
     localStorage.setItem(PREFIX + key, JSON.stringify(value));
     this.channel?.postMessage(key);
@@ -102,6 +108,11 @@ export class DemoStore implements RoomStore {
     const room = this.read<RoomDoc>(`room.${code}`);
     if (!room) return;
     this.write(`room.${code}`, { ...room, ...patch });
+  }
+
+  async deleteRoom(code: string): Promise<void> {
+    this.remove(`room.${code}`);
+    this.remove(`moves.${code}`);
   }
 
   async resetMoves(code: string): Promise<void> {

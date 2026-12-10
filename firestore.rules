@@ -51,7 +51,10 @@ service cloud.firestore {
                  && request.resource.data.moveCount == resource.data.moveCount + 1)
            );
 
-      allow delete: if false;
+      // 房主可以刪掉自己開的房間。前端只在「沒人加入、也還沒下過棋」時自動刪，
+      // 但規則本身不必比這更嚴：房主本來就能清空整份棋譜重新開局，能刪掉整間房
+      // 並沒有給他任何新的權力。完全不開放的話，每一局都會永遠留下一筆文件。
+      allow delete: if signedIn() && resource.data.hostId == request.auth.uid;
 
       match /moves/{index} {
         allow read: if signedIn();

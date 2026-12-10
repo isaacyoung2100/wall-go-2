@@ -216,6 +216,16 @@ export class FirestoreStore implements RoomStore {
     await this.fs.updateDoc(this.roomRef(code), { ...patch, updatedAt: this.fs.serverTimestamp() });
   }
 
+  async deleteRoom(code: string): Promise<void> {
+    await this.ready();
+    // 棋譜是子集合，刪掉父文件不會自動帶走它，不先刪就會變成沒有房間的孤兒棋譜。
+    const snap = await this.fs.getDocs(this.movesRef(code));
+    const batch = this.fs.writeBatch(this.db);
+    for (const d of snap.docs) batch.delete(d.ref);
+    batch.delete(this.roomRef(code));
+    await batch.commit();
+  }
+
   async resetMoves(code: string): Promise<void> {
     await this.ready();
     const snap = await this.fs.getDocs(this.movesRef(code));
