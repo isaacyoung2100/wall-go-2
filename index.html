@@ -4,29 +4,51 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
     <title>圍牆棋 Wall Go II</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <div class="app" id="app">
       <header class="topbar">
         <div class="brand">
-          <span class="mark"></span>
+          <span class="mark" aria-hidden="true"></span>
           <div>
-            <h1>圍牆棋 <span class="brand-tag">II</span></h1>
-            <p>移動一步，蓋一道牆，把地圈起來</p>
+            <h1>圍牆棋 <span class="brand-sub">WALL GO</span> <span class="brand-tag">II</span></h1>
+            <p>移動一步 · 蓋一道牆 · 圈地決勝</p>
           </div>
         </div>
-        <div class="turn-banner" id="turnBanner">
-          <div class="turn-main">
-            <div class="status" id="status"></div>
-            <div class="hint" id="hint"></div>
+        <div class="piece-guide" id="pieceGuide">
+          <div class="guide-pill">
+            <span class="token-icon square"></span>
+            <span><b>方形</b> 直走 1–2 格</span>
           </div>
-          <button type="button" id="breakWall" class="break-btn hidden" aria-pressed="false"></button>
+          <div class="guide-pill">
+            <span class="token-icon circle"></span>
+            <span><b>圓形</b> 走 1 格可轉 90°</span>
+          </div>
         </div>
       </header>
 
       <main class="layout">
         <section class="board-stage">
+          <div class="stage-hud" id="turnBanner">
+            <div class="turn-main">
+              <div class="status" id="status"></div>
+              <div class="hint" id="hint"></div>
+            </div>
+            <div class="stage-actions">
+              <div class="step-Flow" id="stepFlow"></div>
+              <button type="button" id="breakWall" class="break-btn hidden" aria-pressed="false"></button>
+            </div>
+          </div>
+
+          <div class="draft-tray hidden" id="draftTray"></div>
+
           <div class="board-wrap" id="boardWrap">
             <canvas id="board"></canvas>
             <div class="result hidden" id="result"></div>
@@ -36,16 +58,18 @@
         <aside class="panel">
           <div class="card card-primary">
             <div class="card-head">
-              <h2>領地</h2>
+              <h2>領地戰況</h2>
               <span class="turn-counter" id="turnCounter"></span>
             </div>
             <div class="territory-bar" id="territoryBar" aria-hidden="true"></div>
             <div class="scores" id="scores"></div>
-            <p class="legend">左邊是<b>已封閉、不會再變</b>的領地，右邊 <span class="est">~</span> 是依目前距離推估的最終結果。</p>
+            <p class="legend">實線棋子在盤上、<b>虛線代表待布子</b>；分數左為已封閉領地，右 <span class="est">~</span> 為推估面積。</p>
           </div>
 
           <div class="card card-secondary">
-            <h2>對局</h2>
+            <div class="card-head">
+              <h2>對局設定</h2>
+            </div>
             <div class="modes">
               <button type="button" id="modeLocal" class="mode active">同一台裝置</button>
               <button type="button" id="modeOnline" class="mode">線上對戰</button>
@@ -59,14 +83,14 @@
             </div>
 
             <div class="buttons">
-              <button type="button" id="newGame" class="primary">新局</button>
+              <button type="button" id="newGame" class="primary">重新開局</button>
               <button type="button" id="undo">悔棋</button>
               <button type="button" id="influence">勢力範圍</button>
             </div>
           </div>
 
           <div class="card card-secondary hidden" id="netCard">
-            <h2>連線</h2>
+            <h2>線上房間</h2>
             <div id="netIdle">
               <label class="field">
                 <span>暱稱</span>
@@ -89,9 +113,9 @@
           </div>
 
           <details class="card card-subtle rules">
-            <summary>怎麼玩</summary>
+            <summary>規則速覽</summary>
             <ol>
-              <li>開場要<b>布子</b>：依蛇行順序輪流點空格放下棋子，放完才開始行棋。</li>
+              <li><b>開場布子</b>：依蛇行順序輪流點空格放下手上的待放棋子（見棋盤上方「開場布子匣」），放完才開始行棋。</li>
               <li>輪到你時挑一枚自己的棋子移動，移動完<b>必須</b>在落點的某一邊蓋下一道牆。</li>
               <li><b>續作（II）</b>的棋子分兩種走法：<br />
                 <b>方形 ▢</b>——直線走 1 或 2 格，<b>不能轉彎</b>，走兩格時中間那格必須是空的。<br />

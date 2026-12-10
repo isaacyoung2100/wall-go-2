@@ -1,5 +1,5 @@
 import type { Cell, GameState, Move, WallId } from '../engine/types';
-import { CLASSIC, NO_WALL, SQUARE, geometry } from '../engine/board';
+import { CIRCLE, CLASSIC, NO_WALL, SQUARE, geometry } from '../engine/board';
 import { hasBreak } from '../engine/game';
 import { COLORS, themeOf } from './theme';
 import type { BoardLayout, Rect } from './layout';
@@ -14,12 +14,16 @@ export interface MoveAnimation {
 
 export const MOVE_ANIM_DURATION_MS = 520;
 
+const COLS = 'ABCDEFGHJKLM';
+
 export interface BoardView {
   game: GameState;
   layout: BoardLayout;
   selected: Cell | null;
   pendingTo: Cell | null;
   pendingBreak: WallId | null;
+  /** 布子階段輪到本機玩家時，目前手上要放的棋子種類；非布子階段為 null */
+  draftKind: number | null;
   reachable: Cell[];
   wallChoices: WallId[];
   breakWallChoices: WallId[];
@@ -48,11 +52,9 @@ export function draw(ctx: CanvasRenderingContext2D, view: BoardView): void {
   const geo = geometry(l.size);
 
   ctx.clearRect(0, 0, l.extent, l.extent);
-  path(ctx, { x: 0, y: 0, w: l.extent, h: l.extent }, Math.round(l.extent / 28));
-  ctx.fillStyle = COLORS.boardBg;
-  ctx.fill();
-
+  drawBoardFrame(ctx, l);
   drawCells(ctx, view, geo.cellCount);
+  drawPegs(ctx, l);
   drawReachable(ctx, view);
   drawLastMove(ctx, view);
   drawWalls(ctx, view, geo.wallCount);
@@ -60,34 +62,109 @@ export function draw(ctx: CanvasRenderingContext2D, view: BoardView): void {
   drawWallChoices(ctx, view);
   drawMoveEffects(ctx, view);
   drawPawns(ctx, view, geo.cellCount);
+  drawHoverGhost(ctx, view);
 
   if (game.finished) drawFinishedVeil(ctx, l);
 }
 
+/** 棋盤底座、內凹槽與座標刻字（A–G / 1–7） */
+function drawBoardFrame(ctx: CanvasRenderingContext2D, l: BoardLayout): void {
+  const outerR = Math.round(l.extent / 26);
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, l.extent);
+  bgGrad.addColorStop(0, COLORS.boardBgTop);
+  bgGrad.addColorStop(1, COLORS.boardBgBottom);
+  path(ctx, { x: 0, y: 0, w: l.extent, h: l.extent }, outerR);
+  ctx.fillStyle = bgGrad;
+  ctx.fill();
+
+  // 外框高光細邊
+  path(ctx, { x: 0.75, y: 0.75, w: l.extent - 1.5, h: l.extent - 1.5 }, outerR);
+  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // 內凹棋盤槽（讓牆溝看起來有立體凹槽深度）
+  const gridSpan = l.size * l.pitch - l.gap;
+  const wellPad = Math.max(4, Math.round(l.gap * 0.65));
+  const well: Rect = {
+    x: l.pad - wellPad,
+    y: l.pad - wellPad,
+    w: gridSpan + wellPad * 2,
+    h: gridSpan + wellPad * 2,
+  };
+  const wellR = Math.max(6, Math.round(l.cell / 6));
+  path(ctx, well, wellR);
+  ctx.fillStyle = COLORS.boardWell;
+  ctx.fill();
+  path(ctx, well, wellR);
+  ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // 座標（空間足夠時才畫，小縮圖不擠字）
+  if (l.pad >= 20) {
+    const fontSize = Math.max(9, Math.min(12, Math.round(l.pad * 0.42)));
+    ctx.save();
+    ctx.font = `600 ${fontSize}px "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace`;
+    ctx.fillStyle = COLORS.coordText;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const topY = (l.pad - wellPad) / 2 + 1;
+    const leftX = (l.pad - wellPad) / 2 + 1;
+    for (let i = 0; i < l.size; i++) {
+      const center = l.pad + i * l.pitch + l.cell / 2;
+      ctx.fillText(COLS[i] ?? String(i + 1), center, topY);
+      ctx.fillText(String(i + 1), leftX, center);
+    }
+    ctx.restore();
+  }
+}
+
+/** 格線交點的牆柱定位點，讓實體桌遊的「牆槽」結構一目了然 */
+function drawPegs(ctx: CanvasRenderingContext2D, l: BoardLayout): void {
+  const r = Math.max(1.4, l.gap * 0.19);
+  ctx.fillStyle = COLORS.boardPeg;
+  for (let row = 0; row < l.size - 1; row++) {
+    const y = l.pad + row * l.pitch + l.cell + l.gap / 2;
+    for (let col = 0; col < l.size - 1; col++) {
+      const x = l.pad + col * l.pitch + l.cell + l.gap / 2;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
 function drawCells(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: number): void {
   const { layout: l, game } = view;
-  const radius = Math.max(3, Math.round(l.cell / 9));
+  const radius = Math.max(4, Math.round(l.cell / 7.5));
 
   for (let cell = 0; cell < cellCount; cell++) {
     const rect = cellRect(l, cell);
+    const tileGrad = ctx.createLinearGradient(rect.x, rect.y, rect.x, rect.y + rect.h);
+    tileGrad.addColorStop(0, COLORS.cellTop);
+    tileGrad.addColorStop(1, COLORS.cellBottom);
     path(ctx, rect, radius);
-    ctx.fillStyle = COLORS.cell;
+    ctx.fillStyle = tileGrad;
     ctx.fill();
 
     const comp = view.compOf[cell];
     const owners = view.compOwners[comp] ?? [];
     if (owners.length === 1) {
       // 已經封閉、只剩單一玩家的區域：這塊地已經定了
+      const theme = themeOf(owners[0]);
       path(ctx, rect, radius);
-      ctx.fillStyle = themeOf(owners[0]).soft;
+      ctx.fillStyle = theme.soft;
       ctx.fill();
-      path(ctx, rect, radius);
-      ctx.strokeStyle = COLORS.lockedLine;
-      ctx.lineWidth = 1;
+      path(ctx, { x: rect.x + 0.5, y: rect.y + 0.5, w: rect.w - 1, h: rect.h - 1 }, radius);
+      ctx.strokeStyle = theme.base;
+      ctx.globalAlpha = 0.35;
+      ctx.lineWidth = 1.2;
       ctx.stroke();
-    } else if (owners.length === 0 && game.turn > 0) {
+      ctx.globalAlpha = 1;
+    } else if (owners.length === 0 && game.turn > 0 && !view.draftKind) {
       path(ctx, rect, radius);
-      ctx.fillStyle = 'rgba(255,255,255,0.03)';
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
       ctx.fill();
     } else if (view.showInfluence) {
       const inf = view.influence[cell];
@@ -97,45 +174,117 @@ function drawCells(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: nu
         ctx.fill();
       }
     }
+
+    // 細緻的上緣高光框線，增加棋格厚度感
+    path(ctx, { x: rect.x + 0.5, y: rect.y + 0.5, w: rect.w - 1, h: rect.h - 1 }, radius);
+    ctx.strokeStyle = COLORS.cellBorder;
+    ctx.lineWidth = 1;
+    ctx.stroke();
   }
 }
 
 function drawReachable(ctx: CanvasRenderingContext2D, view: BoardView): void {
-  const { layout: l } = view;
+  const { layout: l, game } = view;
   if (view.pendingTo !== null || view.reachable.length === 0) return;
-  const radius = Math.max(3, Math.round(l.cell / 9));
+  const radius = Math.max(4, Math.round(l.cell / 7.5));
+  const theme = themeOf(game.current);
+
+  // 布子階段：不要畫 45 顆大圓點（會讓人誤會沒有方形棋子），改畫極低調的對應形狀落點記號
+  if (view.draftKind !== null) {
+    const markerSize = Math.max(3.5, l.cell * 0.105);
+    for (const cell of view.reachable) {
+      const rect = cellRect(l, cell);
+      const isHover = cell === view.hoverCell;
+      if (isHover) {
+        path(ctx, rect, radius);
+        ctx.fillStyle = theme.soft;
+        ctx.fill();
+        path(ctx, rect, radius);
+        ctx.strokeStyle = theme.base;
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        continue;
+      }
+      const { x, y } = cellCenter(l, cell);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.22)';
+      ctx.lineWidth = 1.2;
+      if (view.draftKind === SQUARE) {
+        path(ctx, { x: x - markerSize, y: y - markerSize, w: markerSize * 2, h: markerSize * 2 }, 2);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.arc(x, y, markerSize, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    return;
+  }
+
+  // 行棋階段：用當前玩家主題色標出可達格
   for (const cell of view.reachable) {
     if (cell === view.selected) continue;
     const rect = cellRect(l, cell);
+    const isHover = cell === view.hoverCell;
     path(ctx, rect, radius);
-    ctx.fillStyle = cell === view.hoverCell ? 'rgba(255,255,255,0.22)' : COLORS.reach;
+    ctx.fillStyle = isHover ? theme.soft : COLORS.reach;
     ctx.fill();
-    const { x, y } = cellCenter(l, cell);
-    ctx.beginPath();
-    ctx.arc(x, y, Math.max(3, l.cell * 0.11), 0, Math.PI * 2);
-    ctx.fillStyle = COLORS.reachRing;
-    ctx.fill();
+    path(ctx, { x: rect.x + 0.75, y: rect.y + 0.75, w: rect.w - 1.5, h: rect.h - 1.5 }, radius);
+    ctx.strokeStyle = isHover ? theme.base : 'rgba(255,255,255,0.20)';
+    ctx.lineWidth = isHover ? 1.8 : 1;
+    ctx.stroke();
+
+    if (!isHover) {
+      const { x, y } = cellCenter(l, cell);
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(3.2, l.cell * 0.095), 0, Math.PI * 2);
+      ctx.fillStyle = theme.base;
+      ctx.globalAlpha = 0.78;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+/** 滑鼠移到可布子或可移動的格子上時，直接預覽半透明棋子（方形／圓形一眼分明） */
+function drawHoverGhost(ctx: CanvasRenderingContext2D, view: BoardView): void {
+  const { layout: l, game, hoverCell } = view;
+  if (hoverCell < 0 || view.pendingTo !== null) return;
+  if (!view.reachable.includes(hoverCell) || hoverCell === view.selected) return;
+
+  const radius = l.cell * 0.32;
+  const { x, y } = cellCenter(l, hoverCell);
+
+  if (view.draftKind !== null) {
+    ctx.save();
+    ctx.globalAlpha = 0.78;
+    drawPawn(ctx, x, y, radius, game.current, view.draftKind, { selected: true });
+    ctx.restore();
+    return;
+  }
+
+  if (view.selected !== null) {
+    ctx.save();
+    ctx.globalAlpha = 0.58;
+    drawPawn(ctx, x, y, radius, game.current, game.kind[view.selected], { selected: false });
+    ctx.restore();
   }
 }
 
 function drawLastMove(ctx: CanvasRenderingContext2D, view: BoardView): void {
   const { layout: l, lastMove } = view;
   if (!lastMove || view.pendingTo !== null) return;
-  const radius = Math.max(3, Math.round(l.cell / 9));
+  const radius = Math.max(4, Math.round(l.cell / 7.5));
+  ctx.save();
   ctx.setLineDash([4, 4]);
-  ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.26)';
   ctx.lineWidth = 1.5;
   path(ctx, cellRect(l, lastMove.from), radius);
   ctx.stroke();
-  ctx.setLineDash([]);
+  ctx.restore();
 }
 
-/**
- * 牆用蓋牆者的顏色畫，才看得出這道牆是誰下的。
- *
- * 牆的作用對所有人都一樣（誰都會被擋），顏色純粹是資訊；所以底色用該玩家的色，
- * 再壓一條白色細芯，確保在任何底色上都還是一眼看得出「這裡有牆」。
- */
 function drawWalls(ctx: CanvasRenderingContext2D, view: BoardView, wallCount: number): void {
   const { layout: l, game } = view;
   const radius = l.wallThickness / 2;
@@ -148,9 +297,9 @@ function drawWalls(ctx: CanvasRenderingContext2D, view: BoardView, wallCount: nu
       ctx.save();
       ctx.setLineDash([4, 3]);
       path(ctx, rect, radius);
-      ctx.fillStyle = 'rgba(245, 158, 11, 0.16)';
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.18)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.9)';
       ctx.lineWidth = 1.6;
       ctx.stroke();
       ctx.setLineDash([]);
@@ -159,20 +308,21 @@ function drawWalls(ctx: CanvasRenderingContext2D, view: BoardView, wallCount: nu
     }
 
     const owner = game.wallOwner[wall];
+    const theme = owner >= 0 ? themeOf(owner) : null;
     const isLastBuilt = view.lastMove !== null && view.lastMove.wall === wall && view.pendingTo === null;
     ctx.save();
-    ctx.shadowColor = isLastBuilt ? 'rgba(255,255,255,0.45)' : COLORS.wallShadow;
-    ctx.shadowBlur = isLastBuilt ? 10 : 6;
-    ctx.shadowOffsetY = isLastBuilt ? 0 : 1;
+    ctx.shadowColor = isLastBuilt ? (theme?.glow ?? 'rgba(255,255,255,0.5)') : COLORS.wallShadow;
+    ctx.shadowBlur = isLastBuilt ? 12 : 6;
+    ctx.shadowOffsetY = isLastBuilt ? 0 : 1.5;
     path(ctx, rect, radius);
-    ctx.fillStyle = owner >= 0 ? themeOf(owner).base : COLORS.wall;
+    ctx.fillStyle = theme ? theme.base : COLORS.wall;
     ctx.fill();
     ctx.restore();
 
-    if (owner >= 0) {
-      const core = shorten(inset(rect, l.wallThickness * 0.3), 0.82);
+    if (theme) {
+      const core = shorten(inset(rect, l.wallThickness * 0.28), 0.84);
       ctx.save();
-      path(ctx, core, Math.min(radius, l.wallThickness * 0.2));
+      path(ctx, core, Math.min(radius, l.wallThickness * 0.22));
       ctx.fillStyle = isLastBuilt ? '#ffffff' : COLORS.wallCore;
       ctx.fill();
       ctx.restore();
@@ -192,12 +342,12 @@ function drawBreakWallChoices(ctx: CanvasRenderingContext2D, view: BoardView): v
     const rect = wallRect(l, wall);
     const hot = wall === view.hoverBreakWall;
     ctx.save();
-    ctx.shadowColor = hot ? 'rgba(251, 146, 60, 0.95)' : 'rgba(245, 158, 11, 0.65)';
+    ctx.shadowColor = hot ? 'rgba(251, 146, 60, 0.95)' : 'rgba(245, 158, 11, 0.7)';
     ctx.shadowBlur = hot ? 14 : 9;
     path(ctx, rect, radius);
     ctx.fillStyle = hot ? '#fb923c' : `rgba(251, 191, 36, ${pulse.toFixed(3)})`;
     ctx.fill();
-    ctx.strokeStyle = hot ? '#fff7ed' : 'rgba(255, 237, 213, 0.8)';
+    ctx.strokeStyle = hot ? '#fff7ed' : 'rgba(255, 237, 213, 0.85)';
     ctx.lineWidth = hot ? 2 : 1.2;
     ctx.stroke();
     ctx.restore();
@@ -234,7 +384,6 @@ function drawMoveEffects(ctx: CanvasRenderingContext2D, view: BoardView): void {
     return;
   }
 
-  // 1. 破牆閃光特效
   if (hasBreak(move) && elapsedMs < MOVE_ANIM_DURATION_MS) {
     const t = elapsedMs / MOVE_ANIM_DURATION_MS;
     const rect = wallRect(l, move.brk as WallId);
@@ -252,13 +401,12 @@ function drawMoveEffects(ctx: CanvasRenderingContext2D, view: BoardView): void {
     ctx.restore();
   }
 
-  // 2. 棋子移動軌跡線
   if (move.from !== move.to && elapsedMs < 460) {
     const t = elapsedMs / 460;
     const from = cellCenter(l, move.from);
     const to = cellCenter(l, move.to);
     ctx.save();
-    ctx.globalAlpha = Math.max(0, (1 - t) * 0.7);
+    ctx.globalAlpha = Math.max(0, (1 - t) * 0.75);
     ctx.strokeStyle = theme.base;
     ctx.lineWidth = 3;
     ctx.lineCap = 'round';
@@ -269,7 +417,6 @@ function drawMoveEffects(ctx: CanvasRenderingContext2D, view: BoardView): void {
     ctx.restore();
   }
 
-  // 3. 新蓋牆壁的登場亮光脈衝
   if (move.wall !== NO_WALL && elapsedMs >= 80 && elapsedMs < MOVE_ANIM_DURATION_MS) {
     const t = (elapsedMs - 80) / (MOVE_ANIM_DURATION_MS - 80);
     const rect = wallRect(l, move.wall);
@@ -308,53 +455,61 @@ function shorten(rect: Rect, factor: number): Rect {
 }
 
 function drawWallChoices(ctx: CanvasRenderingContext2D, view: BoardView): void {
-  const { layout: l } = view;
+  const { layout: l, game } = view;
   if (view.wallChoices.length === 0) return;
   const radius = l.wallThickness / 2;
-  const breathe = 0.26 + 0.14 * Math.sin(view.pulse / 300);
+  const breathe = 0.34 + 0.18 * Math.sin(view.pulse / 260);
+  const theme = themeOf(game.current);
 
   for (const wall of view.wallChoices) {
     const full = wallRect(l, wall);
     const hot = wall === view.hoverWall;
-    const rect = hot ? full : shorten(full, 0.56);
+    const rect = hot ? full : shorten(full, 0.58);
     ctx.save();
     if (hot) {
-      ctx.shadowColor = 'rgba(255,255,255,0.8)';
-      ctx.shadowBlur = 10;
+      ctx.shadowColor = theme.glow;
+      ctx.shadowBlur = 12;
     }
     path(ctx, rect, radius);
-    ctx.fillStyle = hot ? COLORS.wall : `rgba(241,245,249,${breathe.toFixed(3)})`;
+    ctx.fillStyle = hot ? theme.base : `rgba(241,245,249,${breathe.toFixed(3)})`;
     ctx.fill();
+    if (hot) {
+      const core = shorten(inset(rect, l.wallThickness * 0.28), 0.84);
+      path(ctx, core, Math.min(radius, l.wallThickness * 0.22));
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+    }
     ctx.restore();
   }
 }
 
 function drawPawns(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: number): void {
   const { layout: l, game } = view;
-  const radius = l.cell * 0.31;
+  const radius = l.cell * 0.325;
 
   // 待確認的移動：起點畫殘影，落點畫實體
   if (view.selected !== null && view.pendingTo !== null && view.pendingTo !== view.selected) {
     const from = cellCenter(l, view.selected);
     const to = cellCenter(l, view.pendingTo);
-    ctx.setLineDash([3, 4]);
-    ctx.strokeStyle = 'rgba(255,255,255,0.35)';
-    ctx.lineWidth = 2;
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = themeOf(game.current).base;
+    ctx.globalAlpha = 0.6;
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.moveTo(from.x, from.y);
     ctx.lineTo(to.x, to.y);
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.restore();
     drawPawn(ctx, from.x, from.y, radius, game.current, game.kind[view.selected], { ghost: true });
   }
 
   const anim = view.moveAnim;
-  const slideT = anim && !anim.placed && anim.move.from !== anim.move.to && anim.elapsedMs < 260
-    ? easeOutCubic(anim.elapsedMs / 260)
-    : 1;
-  const dropT = anim && anim.placed && anim.elapsedMs < 240
-    ? easeOutCubic(anim.elapsedMs / 240)
-    : 1;
+  const slideT =
+    anim && !anim.placed && anim.move.from !== anim.move.to && anim.elapsedMs < 260
+      ? easeOutCubic(anim.elapsedMs / 260)
+      : 1;
+  const dropT = anim && anim.placed && anim.elapsedMs < 240 ? easeOutCubic(anim.elapsedMs / 240) : 1;
 
   for (let cell = 0; cell < cellCount; cell++) {
     const owner = game.owner[cell];
@@ -378,7 +533,6 @@ function drawPawns(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: nu
 
   if (view.pendingTo !== null) {
     const { x, y } = cellCenter(l, view.pendingTo);
-    // 還沒落定，棋子本體仍在 selected 上，所以種類要從那裡取
     const kind = view.selected === null ? CLASSIC : game.kind[view.selected];
     drawPawn(ctx, x, y, radius, game.current, kind, { selected: true });
   }
@@ -386,9 +540,7 @@ function drawPawns(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: nu
 
 /**
  * 棋子的輪廓。方形棋子畫圓角方形，圓形與原版棋子畫圓。
- *
- * 方形的半邊長刻意比圓的半徑小一點，這樣兩種棋子擺在一起看起來差不多大
- * ——同樣尺寸的話，方形的面積會比圓大三成，視覺上會重得多。
+ * 方形半邊長略收，讓視覺重量與圓形均衡、同時四角稜線明顯易辨。
  */
 function pawnPath(
   ctx: CanvasRenderingContext2D,
@@ -398,14 +550,20 @@ function pawnPath(
   kind: number,
 ): void {
   if (kind === SQUARE) {
-    const half = radius * 0.86;
-    path(ctx, { x: x - half, y: y - half, w: half * 2, h: half * 2 }, half * 0.3);
+    const half = radius * 0.87;
+    path(ctx, { x: x - half, y: y - half, w: half * 2, h: half * 2 }, half * 0.24);
     return;
   }
   ctx.beginPath();
   ctx.arc(x, y, radius, 0, Math.PI * 2);
 }
 
+/**
+ * 精製桌遊棋子：立體斜向漸層＋底影＋依棋種雕刻內紋
+ * - 方形（SQUARE）：內嵌方框與十字方向刻痕（提示「十字直線走法」）
+ * - 圓形（CIRCLE）：內嵌同心雙環與中心軸點（提示「轉彎斜角走法」）
+ * - 原版（CLASSIC）：簡潔溫潤圍棋石雙環
+ */
 function drawPawn(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -417,39 +575,95 @@ function drawPawn(
 ): void {
   const theme = themeOf(player);
   if (opts.ghost) {
+    ctx.save();
     pawnPath(ctx, x, y, radius, kind);
-    ctx.strokeStyle = theme.soft;
+    ctx.strokeStyle = theme.base;
+    ctx.globalAlpha = 0.55;
     ctx.lineWidth = 2;
     ctx.setLineDash([3, 3]);
     ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.restore();
     return;
   }
 
+  // 1. 底部陰影（或選取時的外發光）與立體漸層本體
   ctx.save();
   if (opts.selected) {
-    ctx.shadowColor = theme.base;
-    ctx.shadowBlur = radius * 0.9;
+    ctx.shadowColor = theme.glow;
+    ctx.shadowBlur = radius * 1.05;
+    ctx.shadowOffsetY = 0;
+  } else {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+    ctx.shadowBlur = radius * 0.45;
+    ctx.shadowOffsetY = radius * 0.16;
   }
+
+  const grad = ctx.createLinearGradient(x - radius, y - radius, x + radius, y + radius);
+  grad.addColorStop(0, theme.light);
+  grad.addColorStop(0.45, theme.base);
+  grad.addColorStop(1, theme.deep);
+
   pawnPath(ctx, x, y, radius, kind);
-  ctx.fillStyle = theme.base;
+  ctx.fillStyle = grad;
   ctx.fill();
   ctx.restore();
 
-  // 左上角的高光，讓棋子看起來是立體的
-  ctx.beginPath();
-  ctx.arc(x - radius * 0.28, y - radius * 0.32, radius * 0.34, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(255,255,255,0.35)';
-  ctx.fill();
+  // 2. 內嵌雕刻紋章（一眼區分方形 vs 圓形棋子）
+  ctx.save();
+  if (kind === SQUARE) {
+    const inner = radius * 0.46;
+    path(ctx, { x: x - inner, y: y - inner, w: inner * 2, h: inner * 2 }, inner * 0.22);
+    ctx.strokeStyle = theme.ink;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = Math.max(1.4, radius * 0.09);
+    ctx.stroke();
 
+    // 四向直線短刻痕
+    const tickIn = inner * 1.15;
+    const tickOut = radius * 0.72;
+    ctx.beginPath();
+    ctx.moveTo(x, y - tickIn);
+    ctx.lineTo(x, y - tickOut);
+    ctx.moveTo(x + tickIn, y);
+    ctx.lineTo(x + tickOut, y);
+    ctx.moveTo(x, y + tickIn);
+    ctx.lineTo(x, y + tickOut);
+    ctx.moveTo(x - tickIn, y);
+    ctx.lineTo(x - tickOut, y);
+    ctx.stroke();
+  } else if (kind === CIRCLE) {
+    ctx.strokeStyle = theme.ink;
+    ctx.globalAlpha = 0.52;
+    ctx.lineWidth = Math.max(1.4, radius * 0.09);
+    ctx.beginPath();
+    ctx.arc(x, y, radius * 0.52, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = theme.ink;
+    ctx.globalAlpha = 0.55;
+    ctx.beginPath();
+    ctx.arc(x, y, Math.max(1.6, radius * 0.14), 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = Math.max(1.1, radius * 0.065);
+    ctx.beginPath();
+    ctx.arc(x, y, radius * 0.64, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 3. 外緣高光邊框（選取時亮白外框）
+  ctx.save();
   pawnPath(ctx, x, y, radius, kind);
-  ctx.strokeStyle = opts.selected ? '#ffffff' : 'rgba(0,0,0,0.35)';
-  ctx.lineWidth = opts.selected ? 2.5 : 1.5;
+  ctx.strokeStyle = opts.selected ? '#ffffff' : 'rgba(255,255,255,0.26)';
+  ctx.lineWidth = opts.selected ? 2.6 : 1.2;
   ctx.stroke();
+  ctx.restore();
 }
 
 function drawFinishedVeil(ctx: CanvasRenderingContext2D, l: BoardLayout): void {
-  path(ctx, { x: 0, y: 0, w: l.extent, h: l.extent }, Math.round(l.extent / 28));
-  ctx.fillStyle = 'rgba(10,14,22,0.35)';
+  path(ctx, { x: 0, y: 0, w: l.extent, h: l.extent }, Math.round(l.extent / 26));
+  ctx.fillStyle = 'rgba(8,12,20,0.42)';
   ctx.fill();
 }

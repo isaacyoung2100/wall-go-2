@@ -1,6 +1,7 @@
 import type { Cell, GameState, Move, WallId } from '../engine/types';
 import {
   CIRCLE,
+  CLASSIC,
   NO_WALL,
   SQUARE,
   SETUPS,
@@ -13,6 +14,7 @@ import {
   pawnsOf,
   reachable,
   score,
+  setupById,
   wallsLeft,
   winners,
 } from '../engine';
@@ -34,6 +36,10 @@ import type { SetupPickerHandle } from './setup-cards';
 
 interface Elements {
   app: HTMLElement;
+  pieceGuide: HTMLElement;
+  turnBanner: HTMLElement;
+  stepFlow: HTMLElement;
+  draftTray: HTMLElement;
   canvas: HTMLCanvasElement;
   boardWrap: HTMLElement;
   status: HTMLElement;
@@ -95,11 +101,8 @@ export class Controller {
   private seenTurn = -1;
   private seenMode = '';
   private seatSignature = '';
+  private guideSignature = '';
   private activeAnim: ActiveAnim | null = null;
-  /**
-   * 使用者選的分頁。刻意跟 session 的 mode 分開：按下「線上對戰」到真的進房之間，
-   * session 仍然是本機的，若用 session.mode 推導分頁狀態就會切過去切不回來。
-   */
   private uiMode: 'local' | 'online' = 'local';
 
   constructor(el: Elements) {
@@ -160,7 +163,6 @@ export class Controller {
   private onSessionChange(): void {
     const view = this.session.view();
     if (view.game.turn !== this.seenTurn || view.mode !== this.seenMode) {
-      // 往前推進一步時播放落子／破牆／蓋牆動畫，避免對手下完沒注意到
       if (view.mode === this.seenMode && this.seenTurn >= 0 && view.game.turn === this.seenTurn + 1) {
         const last = lastMoveOf(view.game);
         if (last) {
@@ -174,6 +176,7 @@ export class Controller {
       this.clearSelection();
       this.seenTurn = view.game.turn;
       this.seenMode = view.mode;
+      this.resize();
     }
     this.refresh();
   }
@@ -268,9 +271,11 @@ export class Controller {
   private resize(): void {
     const view = this.session?.view();
     const size = view?.game.config.size ?? 7;
-    const wide = window.innerWidth >= 960;
-    const heightCap = wide ? window.innerHeight - 175 : Number.POSITIVE_INFINITY;
-    const available = Math.min((this.el.boardWrap.parentElement?.clientWidth || 640) - 24, heightCap, 700);
+    const wide = window.innerWidth >= 980;
+    const draftReserve = view && draftingNow(view.game) ? 58 : 0;
+    const heightCap = wide ? window.innerHeight - 210 - draftReserve : Number.POSITIVE_INFINITY;
+    const stageWidth = (this.el.boardWrap.parentElement?.clientWidth || 660) - 22;
+    const available = Math.min(stageWidth, heightCap, 684);
     this.layout = computeLayout(size, Math.max(280, available));
     const dpr = window.devicePixelRatio || 1;
     const { canvas } = this.el;
@@ -279,6 +284,12 @@ export class Controller {
     canvas.style.width = `${this.layout.extent}px`;
     canvas.style.height = `${this.layout.extent}px`;
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 讓上方指揮列與布子匣的寬度跟棋盤外框精準切齊
+    const outerWidth = `${this.layout.extent + 22}px`;
+    this.el.turnBanner.style.maxWidth = outerWidth;
+    this.el.draftTray.style.maxWidth = outerWidth;
+
     this.render();
   }
 
@@ -367,7 +378,6 @@ export class Controller {
     if (!this.myTurn) return;
     const { x, y } = this.pointerPos(ev);
 
-    // 布子階段只有一個動作：點空格放子。沒有「選子 → 移動 → 蓋牆」那三步。
     if (draftingNow(this.game)) {
       const cell = cellAtPoint(this.layout, x, y);
       if (cell >= 0 && this.game.owner[cell] === -1) {
@@ -394,7 +404,6 @@ export class Controller {
       return;
     }
 
-    // 破牆模式下先檢查看看是不是點到可破的擋路牆
     if (this.breakMode && this.breakWallChoices.length > 0) {
       const bw = wallAtPoint(this.layout, this.breakWallChoices, x, y);
       if (bw >= 0) {
@@ -439,7 +448,6 @@ export class Controller {
         this.loadBreakWallsFor(cell);
         return;
       }
-      // 原版再點一次同一枚棋子 = 原地不動，直接進入選牆；II 不允許原地不動
       if (this.selected === cell) {
         if (game.config.allowStay) this.setPending(cell);
         else this.clearSelection();
@@ -500,10 +508,6 @@ export class Controller {
     this.render();
   }
 
-  /**
-   * 布子階段輪到我的時候，把所有空格點亮，讓人一眼看出哪裡能放。
-   * 借用 reachCells 這個既有的「可落點」通道，不必動到繪圖那一層。
-   */
   private syncDraftHighlight(view: SessionView): void {
     const game = view.game;
     if (draftingNow(game) && !game.finished && view.seats[game.current]?.mine && !view.thinking) {
@@ -523,7 +527,8 @@ export class Controller {
 
   private render(): void {
     if (!this.session) return;
-    const game = this.game;
+    const sessionView = this.session.view();
+    const game = sessionView.game;
     const now = performance.now();
     let moveAnim: MoveAnimation | null = null;
     if (this.activeAnim) {
@@ -540,6 +545,11 @@ export class Controller {
       }
     }
 
+    const activeDraftKind =
+      draftingNow(game) && !game.finished && sessionView.seats[game.current]?.mine && !sessionView.thinking
+        ? (game.config.draftKinds?.[game.turn] ?? CLASSIC)
+        : null;
+
     const { compOf, list } = components(game);
     const view: BoardView = {
       game,
@@ -547,6 +557,7 @@ export class Controller {
       selected: this.selected,
       pendingTo: this.pendingTo,
       pendingBreak: this.pendingBreak,
+      draftKind: activeDraftKind,
       reachable: this.reachCells,
       wallChoices: this.wallChoices,
       breakWallChoices: this.breakWallChoices,
@@ -588,6 +599,9 @@ export class Controller {
     this.el.app.style.setProperty('--turn-color', game.finished ? '#94a3b8' : activeTheme.base);
 
     this.refreshModeButtons();
+    this.renderPieceGuide(view.setupId);
+    this.renderDraftTray(view);
+    this.renderStepFlow(view);
     this.renderTerritoryBar(game, breakdown.scores, est);
     this.renderScores(view, breakdown.scores, est);
     this.renderSeats(view);
@@ -601,7 +615,7 @@ export class Controller {
 
     this.el.turnCounter.textContent = draftingNow(game)
       ? `布子 ${game.turn}/${game.config.draftOrder.length}`
-      : `第 ${game.turn} 回合`;
+      : `TURN ${game.turn}`;
 
     if (game.finished) {
       this.renderResult(view, breakdown.scores, breakdown.neutral);
@@ -614,6 +628,129 @@ export class Controller {
     const turnLabel = soleSeat ? '輪到你' : `${this.nameOf(view, game.current)} 的回合`;
     this.el.status.replaceChildren(this.dot(activeTheme.base), document.createTextNode(` ${turnLabel}`));
     this.el.hint.textContent = this.hintFor(view, seat?.kind);
+  }
+
+  /** 頂部右上角的棋種走法速覽膠囊（隨目前盤式是 II 或原版自動切換） */
+  private renderPieceGuide(setupId: string): void {
+    const isSequel = setupById(setupId).isSequel;
+    const sig = isSequel ? 'ii' : 'classic';
+    if (sig === this.guideSignature) return;
+    this.guideSignature = sig;
+
+    this.el.pieceGuide.replaceChildren();
+    if (isSequel) {
+      this.el.pieceGuide.append(
+        this.guidePill('square', '方形', '直走 1–2 格（不可轉彎）'),
+        this.guidePill('circle', '圓形', '走 1 格可轉 90°（可到斜角）'),
+      );
+    } else {
+      this.el.pieceGuide.append(this.guidePill('circle', '原版棋子', '移動 0–2 格（可轉彎／原地）· 每人 20 牆'));
+    }
+  }
+
+  private guidePill(shape: 'square' | 'circle', title: string, desc: string): HTMLElement {
+    const pill = document.createElement('div');
+    pill.className = 'guide-pill';
+    const icon = document.createElement('span');
+    icon.className = `token-icon ${shape}`;
+    const text = document.createElement('span');
+    const bold = document.createElement('b');
+    bold.textContent = title;
+    text.append(bold, document.createTextNode(` ${desc}`));
+    pill.append(icon, text);
+    return pill;
+  }
+
+  /**
+   * 棋盤正上方的「開場布子匣」：
+   * 把各方手上「還沒擺上棋盤的方形／圓形棋子」直接列出來，
+   * 徹底解決「開局只看到盤上 2 圓、不知道 2 方在哪」的疑惑。
+   */
+  private renderDraftTray(view: SessionView): void {
+    const game = view.game;
+    if (!draftingNow(game) || game.finished) {
+      this.el.draftTray.classList.add('hidden');
+      return;
+    }
+    this.el.draftTray.classList.remove('hidden');
+
+    const nowKind = game.config.draftKinds?.[game.turn] ?? CLASSIC;
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'draft-tray-title';
+    const tag = document.createElement('span');
+    tag.className = 'draft-tray-tag';
+    tag.textContent = '開場布子';
+    const icon = this.makeTokenIcon(game.current, nowKind, false, true);
+    const label = document.createElement('span');
+    label.textContent = `這手放置：${kindName(nowKind)}`;
+    titleWrap.append(tag, icon, label);
+
+    const hands = document.createElement('div');
+    hands.className = 'draft-hands';
+
+    let highlightedNext = false;
+    for (let p = 0; p < game.config.playerCount; p++) {
+      const remaining: Array<{ kind: number; isImmediateNext: boolean }> = [];
+      for (let i = game.turn; i < game.config.draftOrder.length; i++) {
+        if (game.config.draftOrder[i] !== p) continue;
+        const isImmediateNext = !highlightedNext && i === game.turn;
+        if (isImmediateNext) highlightedNext = true;
+        remaining.push({ kind: game.config.draftKinds?.[i] ?? CLASSIC, isImmediateNext });
+      }
+
+      const hand = document.createElement('div');
+      hand.className = `draft-hand${p === game.current ? ' active' : ''}`;
+      const who = document.createElement('span');
+      who.textContent = `${this.nameOf(view, p)}待放`;
+      const tokens = document.createElement('span');
+      tokens.className = 'draft-hand-tokens';
+      if (remaining.length === 0) {
+        const done = document.createElement('small');
+        done.textContent = '已放完';
+        tokens.append(done);
+      } else {
+        for (const item of remaining) {
+          tokens.append(this.makeTokenIcon(p, item.kind, true, item.isImmediateNext));
+        }
+      }
+      hand.append(who, tokens);
+      hands.append(hand);
+    }
+
+    this.el.draftTray.replaceChildren(titleWrap, hands);
+  }
+
+  /** 行棋階段的三步驟進度指示（① 選棋 → ② 移動 → ③ 蓋牆） */
+  private renderStepFlow(view: SessionView): void {
+    const game = view.game;
+    if (game.finished || draftingNow(game) || !this.myTurn) {
+      this.el.stepFlow.replaceChildren();
+      return;
+    }
+
+    const steps = this.breakMode
+      ? ['1 選破牆', '2 穿缺口', '3 蓋新牆']
+      : ['1 選棋', '2 移動', '3 蓋牆'];
+    let activeStep = 0;
+    if (this.pendingTo !== null) activeStep = 2;
+    else if (this.breakMode ? this.pendingBreak !== null : this.selected !== null) activeStep = 1;
+
+    const nodes = steps.map((label, idx) => {
+      const pill = document.createElement('span');
+      pill.className = `step-pill${idx === activeStep ? ' active' : idx < activeStep ? ' done' : ''}`;
+      pill.textContent = label;
+      return pill;
+    });
+    this.el.stepFlow.replaceChildren(...nodes);
+  }
+
+  private makeTokenIcon(player: number, kind: number, dashed: boolean, nextUp = false): HTMLSpanElement {
+    const el = document.createElement('span');
+    const shape = kind === SQUARE ? 'square' : 'circle';
+    el.className = `token-icon ${shape}${dashed ? ' dashed' : ''}${nextUp ? ' next-up' : ''}`;
+    el.style.setProperty('--token-color', themeOf(player).base);
+    el.title = `${dashed ? '待布子：' : '盤上：'}${kindName(kind)}`;
+    return el;
   }
 
   private renderBreakButton(view: SessionView): void {
@@ -634,7 +771,7 @@ export class Controller {
     }
     if (draftingNow(game)) {
       this.el.breakWall.disabled = true;
-      this.el.breakWall.textContent = `⚡ 破牆（剩 ${left}）`;
+      this.el.breakWall.textContent = `⚡ 破牆 ×${left}`;
       return;
     }
     if (left <= 0) {
@@ -673,7 +810,6 @@ export class Controller {
     this.el.territoryBar.replaceChildren(...nodes);
   }
 
-  /** 玩家顏色的小圓點。名字一律走 textContent，絕不進 innerHTML */
   private dot(color: string): HTMLSpanElement {
     const el = document.createElement('span');
     el.className = 'dot';
@@ -681,11 +817,6 @@ export class Controller {
     return el;
   }
 
-  /**
-   * 怎麼稱呼某個座位。
-   * 只有在「我只操作一個座位」時才叫「你」——本機多人輪流下的時候每個座位都是我，
-   * 全叫「你」反而分不出誰是誰，這時一律用顏色稱呼。
-   */
   private nameOf(view: SessionView, index: number): string {
     const seat = view.seats[index];
     const soleController = view.seats.filter((s) => s.mine).length === 1;
@@ -708,14 +839,15 @@ export class Controller {
     if (!view.seats[view.game.current]?.mine) return '等待這一方出手…';
     if (draftingNow(view.game)) {
       const game = view.game;
+      const nowKind = game.config.draftKinds?.[game.turn];
       const mine = game.config.draftOrder.filter((p, i) => i >= game.turn && p === game.current).length;
       const who = this.nameOf(view, game.current);
-      return `布子階段：點任一空格放下${kindName(game.config.draftKinds?.[game.turn])}（${who}還要放 ${mine} 枚）`;
+      return `點棋盤任一空格放下手上的「${kindName(nowKind)}」（${who}還剩 ${mine} 枚待放）`;
     }
     if (this.pendingTo !== null) {
       return this.pendingBreak !== null
         ? '破牆後仍須蓋牆：選一道亮起的邊蓋下去（點旁邊可取消）'
-        : '選一道牆蓋下去（點旁邊可取消）';
+        : '選一道亮起的邊蓋牆（點旁邊可取消）';
     }
     if (this.breakMode) {
       if (this.pendingBreak !== null) return '點亮起的格子穿過破開的缺口';
@@ -728,21 +860,26 @@ export class Controller {
       }
       const kindOfSelected = view.game.kind[this.selected];
       if (kindOfSelected === SQUARE) return '方形：直線走 1 或 2 格，不能轉彎';
-      if (kindOfSelected === CIRCLE) return '圓形：走一格，可以再轉 90 度走一格';
+      if (kindOfSelected === CIRCLE) return '圓形：走一格，可以再轉 90° 走一格';
       return '點亮起的格子移動，或再點一次棋子表示原地不動';
     }
-    return view.game.config.allowStay ? '點自己的棋子開始' : '點自己的棋子開始（不能原地不動）';
+    return view.game.config.allowStay ? '點自己的棋子開始行動' : '點自己的棋子開始行動（不可原地不動）';
   }
 
   private renderScores(view: SessionView, scores: number[], est: number[]): void {
-    this.el.scores.innerHTML = '';
-    const showBreak = (view.game.config.breakBudget ?? 0) > 0;
+    this.el.scores.replaceChildren();
+    const game = view.game;
+    const showBreak = (game.config.breakBudget ?? 0) > 0;
+
     view.seats.forEach((seat, index) => {
       const theme = themeOf(index);
       const row = document.createElement('div');
       row.className = 'score-row';
       row.style.setProperty('--row-color', theme.base);
-      if (index === view.game.current && !view.game.finished) row.classList.add('active');
+      if (index === game.current && !game.finished) row.classList.add('active');
+
+      const whoCol = document.createElement('div');
+      whoCol.className = 'score-who-col';
 
       const who = document.createElement('span');
       who.className = 'who';
@@ -755,24 +892,49 @@ export class Controller {
         who.append(badge);
       }
 
-      const left = wallsLeft(view.game, index);
+      const left = wallsLeft(game, index);
       if (Number.isFinite(left)) {
         const tag = document.createElement('small');
         tag.className = 'walls-left';
-        tag.title = left > 0 ? '這一方整局還能蓋幾道牆' : '牆用完了，每個回合都必須蓋一道牆，所以這一方不能再出手';
+        tag.title = left > 0 ? '這一方整局還能蓋幾道牆' : '牆用完了，不能再出手';
         tag.textContent = left > 0 ? `牆 ${left}` : '牆用完';
         if (left <= 3) tag.classList.add('low');
         who.append(tag);
       }
 
       if (showBreak) {
-        const bLeft = breaksLeft(view.game, index);
+        const bLeft = breaksLeft(game, index);
         const chip = document.createElement('span');
         chip.className = bLeft > 0 ? 'break-chip' : 'break-chip used';
         chip.title = bLeft > 0 ? '還有 1 次破牆機會' : '破牆已使用';
         chip.textContent = bLeft > 0 ? '⚡破牆' : '已破';
         who.append(chip);
       }
+
+      // 棋子清單：已在盤上的畫實心，還在手上等布子的畫虛線框（一眼看懂 2 圓在盤上、2 方待布子）
+      const tokenRow = document.createElement('div');
+      tokenRow.className = 'player-tokens';
+      const placedCells = pawnsOf(game, index).sort((a, b) => game.kind[b] - game.kind[a]);
+      for (const cell of placedCells) {
+        tokenRow.append(this.makeTokenIcon(index, game.kind[cell], false));
+      }
+      let unplacedCount = 0;
+      if (draftingNow(game)) {
+        for (let i = game.turn; i < game.config.draftOrder.length; i++) {
+          if (game.config.draftOrder[i] !== index) continue;
+          unplacedCount++;
+          const k = game.config.draftKinds?.[i] ?? CLASSIC;
+          tokenRow.append(this.makeTokenIcon(index, k, true));
+        }
+      }
+      if (unplacedCount > 0) {
+        const note = document.createElement('span');
+        note.className = 'player-tokens-note';
+        note.textContent = `（${unplacedCount} 待布）`;
+        tokenRow.append(note);
+      }
+
+      whoCol.append(who, tokenRow);
 
       const num = document.createElement('span');
       num.className = 'num';
@@ -784,7 +946,7 @@ export class Controller {
       guess.title = '依目前距離推估的最終領地';
       guess.textContent = `~${est[index] ?? 0}`;
 
-      row.replaceChildren(this.dot(theme.base), who, num, guess);
+      row.replaceChildren(this.dot(theme.base), whoCol, num, guess);
       this.el.scores.append(row);
     });
   }
@@ -959,6 +1121,10 @@ export function mount(): Controller {
   };
   return new Controller({
     app: pick('app'),
+    pieceGuide: pick('pieceGuide'),
+    turnBanner: pick('turnBanner'),
+    stepFlow: pick('stepFlow'),
+    draftTray: pick('draftTray'),
     canvas: pick<HTMLCanvasElement>('board'),
     boardWrap: pick('boardWrap'),
     status: pick('status'),
@@ -990,7 +1156,6 @@ export function mount(): Controller {
   });
 }
 
-/** 棋子種類的中文名稱，用在布子階段的提示上 */
 function kindName(kind: number | undefined): string {
   if (kind === SQUARE) return '方形棋子';
   if (kind === CIRCLE) return '圓形棋子';

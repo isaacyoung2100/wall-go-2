@@ -21,11 +21,13 @@ export interface BoardLayout {
 
 export function computeLayout(size: number, available: number): BoardLayout {
   const extent = Math.max(260, Math.floor(available));
-  const gap = Math.max(6, Math.round(extent / 78));
-  const pad = Math.max(10, Math.round(extent / 36));
-  const pitch = Math.floor((extent - pad * 2 + gap) / size);
+  const gap = Math.max(6, Math.round(extent / 74));
+  const minPad = Math.max(18, Math.round(extent / 24));
+  const pitch = Math.floor((extent - minPad * 2 + gap) / size);
   const cell = pitch - gap;
-  return { size, extent, pad, pitch, cell, gap, wallThickness: Math.max(4, Math.round(gap * 0.72)) };
+  const gridSpan = size * pitch - gap;
+  const pad = Math.floor((extent - gridSpan) / 2);
+  return { size, extent, pad, pitch, cell, gap, wallThickness: Math.max(5, Math.round(gap * 0.76)) };
 }
 
 export function cellRect(l: BoardLayout, cell: Cell): Rect {
