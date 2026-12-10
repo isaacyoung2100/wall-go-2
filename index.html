@@ -74,23 +74,9 @@
               <button type="button" id="modeOnline" class="mode">線上對戰</button>
             </div>
 
-            <div class="setup-picker" id="setupPicker"></div>
-
-            <div class="seats-section">
-              <div class="subhead">座位</div>
-              <div class="seats" id="seats"></div>
-            </div>
-
-            <div class="buttons">
-              <button type="button" id="newGame" class="primary">重新開局</button>
-              <button type="button" id="undo">悔棋</button>
-              <button type="button" id="influence">勢力範圍</button>
-            </div>
-          </div>
-
-          <div class="card card-secondary hidden" id="netCard">
-            <h2>線上房間</h2>
-            <div id="netIdle">
+            <div class="net-section hidden" id="netCard">
+              <div class="subhead">線上房間</div>
+              <div id="netIdle">
               <label class="field">
                 <span>暱稱</span>
                 <input id="playerName" maxlength="12" placeholder="玩家" autocomplete="nickname" />
@@ -108,8 +94,23 @@
               <p class="net-status" id="netStatus"></p>
               <button type="button" id="leaveRoom">離開房間</button>
             </div>
-            <p class="notice hidden" id="netNotice"></p>
+              <p class="notice hidden" id="netNotice"></p>
+            </div>
+
+            <div class="setup-picker" id="setupPicker"></div>
+
+            <div class="seats-section">
+              <div class="subhead">座位</div>
+              <div class="seats" id="seats"></div>
+            </div>
+
+            <div class="buttons">
+              <button type="button" id="newGame" class="primary">重新開局</button>
+              <button type="button" id="undo">悔棋</button>
+              <button type="button" id="influence">勢力範圍</button>
+            </div>
           </div>
+
 
           <details class="card card-subtle rules">
             <summary>規則速覽</summary>

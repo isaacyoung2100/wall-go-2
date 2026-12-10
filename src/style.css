@@ -1058,6 +1058,23 @@ button.wide {
   margin-bottom: 9px;
 }
 
+/*
+ * 線上房間住在「對局設定」卡片裡、緊接在模式切換下面，所以不自帶外框。
+ * 它本來是獨立的一張卡、排在座位與按鈕之後，按下「線上對戰」之後
+ * 要捲動才看得到「建立房間」——按了之後看不到要按什麼。
+ */
+.net-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--line);
+}
+
+.net-section > .subhead {
+  margin-bottom: -2px;
+}
+
 .join-row {
   display: grid;
   grid-template-columns: 1fr 68px;
