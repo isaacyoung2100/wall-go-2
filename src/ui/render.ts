@@ -1,5 +1,5 @@
 import type { Cell, GameState, Move, WallId } from '../engine/types';
-import { CIRCLE, CLASSIC, NO_WALL, SQUARE, geometry } from '../engine/board';
+import { CLASSIC, NO_WALL, SQUARE, geometry } from '../engine/board';
 import { hasBreak } from '../engine/game';
 import { COLORS, themeOf } from './theme';
 import type { BoardLayout, Rect } from './layout';
@@ -189,36 +189,18 @@ function drawReachable(ctx: CanvasRenderingContext2D, view: BoardView): void {
   const radius = Math.max(4, Math.round(l.cell / 7.5));
   const theme = themeOf(game.current);
 
-  // 布子階段：不要畫 45 顆大圓點（會讓人誤會沒有方形棋子），改畫極低調的對應形狀落點記號
+  // 布子階段幾乎整盤都能放，所以不在每一格畫記號——四十幾個記號只會把棋盤變成
+  // 一張表格，反而看不見真正的棋子。能放哪裡由提示文字講，游標所在的那格才亮起來。
   if (view.draftKind !== null) {
-    const markerSize = Math.max(3.5, l.cell * 0.105);
-    for (const cell of view.reachable) {
-      const rect = cellRect(l, cell);
-      const isHover = cell === view.hoverCell;
-      if (isHover) {
-        path(ctx, rect, radius);
-        ctx.fillStyle = theme.soft;
-        ctx.fill();
-        path(ctx, rect, radius);
-        ctx.strokeStyle = theme.base;
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
-        continue;
-      }
-      const { x, y } = cellCenter(l, cell);
-      ctx.save();
-      ctx.strokeStyle = 'rgba(226, 232, 240, 0.22)';
-      ctx.lineWidth = 1.2;
-      if (view.draftKind === SQUARE) {
-        path(ctx, { x: x - markerSize, y: y - markerSize, w: markerSize * 2, h: markerSize * 2 }, 2);
-        ctx.stroke();
-      } else {
-        ctx.beginPath();
-        ctx.arc(x, y, markerSize, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.restore();
-    }
+    if (view.hoverCell === null || !view.reachable.includes(view.hoverCell)) return;
+    const rect = cellRect(l, view.hoverCell);
+    path(ctx, rect, radius);
+    ctx.fillStyle = theme.soft;
+    ctx.fill();
+    path(ctx, { x: rect.x + 0.75, y: rect.y + 0.75, w: rect.w - 1.5, h: rect.h - 1.5 }, radius);
+    ctx.strokeStyle = theme.base;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
     return;
   }
 
@@ -608,49 +590,16 @@ function drawPawn(
   ctx.fill();
   ctx.restore();
 
-  // 2. 內嵌雕刻紋章（一眼區分方形 vs 圓形棋子）
+  // 2. 左上受光面。形狀本身已經分得出方形與圓形，再刻內紋只會讓棋子看起來像標靶。
   ctx.save();
-  if (kind === SQUARE) {
-    const inner = radius * 0.46;
-    path(ctx, { x: x - inner, y: y - inner, w: inner * 2, h: inner * 2 }, inner * 0.22);
-    ctx.strokeStyle = theme.ink;
-    ctx.globalAlpha = 0.55;
-    ctx.lineWidth = Math.max(1.4, radius * 0.09);
-    ctx.stroke();
-
-    // 四向直線短刻痕
-    const tickIn = inner * 1.15;
-    const tickOut = radius * 0.72;
-    ctx.beginPath();
-    ctx.moveTo(x, y - tickIn);
-    ctx.lineTo(x, y - tickOut);
-    ctx.moveTo(x + tickIn, y);
-    ctx.lineTo(x + tickOut, y);
-    ctx.moveTo(x, y + tickIn);
-    ctx.lineTo(x, y + tickOut);
-    ctx.moveTo(x - tickIn, y);
-    ctx.lineTo(x - tickOut, y);
-    ctx.stroke();
-  } else if (kind === CIRCLE) {
-    ctx.strokeStyle = theme.ink;
-    ctx.globalAlpha = 0.52;
-    ctx.lineWidth = Math.max(1.4, radius * 0.09);
-    ctx.beginPath();
-    ctx.arc(x, y, radius * 0.52, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.fillStyle = theme.ink;
-    ctx.globalAlpha = 0.55;
-    ctx.beginPath();
-    ctx.arc(x, y, Math.max(1.6, radius * 0.14), 0, Math.PI * 2);
-    ctx.fill();
-  } else {
-    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
-    ctx.lineWidth = Math.max(1.1, radius * 0.065);
-    ctx.beginPath();
-    ctx.arc(x, y, radius * 0.64, 0, Math.PI * 2);
-    ctx.stroke();
-  }
+  pawnPath(ctx, x, y, radius, kind);
+  ctx.clip();
+  const sheen = ctx.createLinearGradient(x - radius, y - radius, x + radius * 0.35, y + radius * 0.5);
+  sheen.addColorStop(0, 'rgba(255,255,255,0.34)');
+  sheen.addColorStop(0.55, 'rgba(255,255,255,0.05)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
   ctx.restore();
 
   // 3. 外緣高光邊框（選取時亮白外框）

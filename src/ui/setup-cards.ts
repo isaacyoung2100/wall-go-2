@@ -133,11 +133,11 @@ function cardCopy(setup: SetupInfo): { title: string; subtitle: string; badges: 
     case '3p-ii':
       return { title: '三人混戰', subtitle: '全布子 · 各 1 方 1 圓', badges: ['⚡ 破牆 ×1'] };
     case '2p4':
-      return { title: '雙人', subtitle: '2 固定＋布 2 枚', badges: ['20 牆'] };
+      return { title: '雙人', subtitle: '2 固定＋布 2 枚', badges: [] };
     case '3p2':
-      return { title: '三人', subtitle: '固定各 2 枚', badges: ['20 牆'] };
+      return { title: '三人', subtitle: '固定各 2 枚', badges: [] };
     case '4p2':
-      return { title: '四人', subtitle: '固定各 2 枚', badges: ['20 牆'] };
+      return { title: '四人', subtitle: '固定各 2 枚', badges: [] };
     default:
       return { title: setup.label, subtitle: `${setup.playerCount} 人`, badges: [] };
   }
@@ -158,7 +158,7 @@ export function mountSetupCards(
   const groups: Array<{ title: string; note: string; items: SetupInfo[]; sequel: boolean }> = [
     {
       title: '牆壁圍棋 II',
-      note: '▢ 直走 · ● 轉彎',
+      note: '方形與圓形走法不同',
       items: SETUPS.filter((s) => s.isSequel),
       sequel: true,
     },

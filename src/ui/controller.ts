@@ -91,6 +91,8 @@ export class Controller {
   private breakMode = false;
   private pendingBreak: WallId | null = null;
   private reachCells: Cell[] = [];
+  /** 上一次畫面更新時是不是在布子階段，用來知道什麼時候該清掉整盤的布子高亮 */
+  private draftHighlightOn = false;
   private wallChoices: WallId[] = [];
   private breakWallChoices: WallId[] = [];
   private hoverCell = -1;
@@ -244,7 +246,7 @@ export class Controller {
       if ((ev.key === 'u' || ev.key === 'U') && document.activeElement?.tagName !== 'INPUT') this.session.undo();
     });
 
-    new ResizeObserver(() => this.resize()).observe(this.el.boardWrap.parentElement ?? this.el.boardWrap);
+    new ResizeObserver(() => this.resize()).observe(this.el.boardWrap);
     window.addEventListener('resize', () => this.resize());
   }
 
@@ -271,11 +273,20 @@ export class Controller {
   private resize(): void {
     const view = this.session?.view();
     const size = view?.game.config.size ?? 7;
+    // .board-wrap 在寬版面是 flex 的一格，高度由版面分配、不隨畫布改變，
+    // 所以直接量它就好——不必再用 innerHeight 減一個猜出來的常數，
+    // 那個常數每次上面多一條列就會失準，正是棋盤會被擠到畫面外的原因。
+    const wrap = this.el.boardWrap;
+    const pad = 20;
+    // 寬度要量外層的 .board-stage，不能量外框：外框是置中的 flex 項目，
+    // 寬度由畫布撐出來，拿它回推畫布大小會互相鎖死在最小值。
+    // 高度則相反——外框是 flex: 1，高度由版面分配，跟畫布無關，量它才準。
+    const availWidth = (wrap.parentElement?.clientWidth || 660) - pad;
+    const availHeight = (wrap.clientHeight || 660) - pad;
     const wide = window.innerWidth >= 980;
-    const draftReserve = view && draftingNow(view.game) ? 58 : 0;
-    const heightCap = wide ? window.innerHeight - 210 - draftReserve : Number.POSITIVE_INFINITY;
-    const stageWidth = (this.el.boardWrap.parentElement?.clientWidth || 660) - 22;
-    const available = Math.min(stageWidth, heightCap, 684);
+    const available = wide
+      ? Math.min(availWidth, availHeight, 720)
+      : Math.min(availWidth, 720);
     this.layout = computeLayout(size, Math.max(280, available));
     const dpr = window.devicePixelRatio || 1;
     const { canvas } = this.el;
@@ -288,7 +299,6 @@ export class Controller {
     // 讓上方指揮列與布子匣的寬度跟棋盤外框精準切齊
     const outerWidth = `${this.layout.extent + 22}px`;
     this.el.turnBanner.style.maxWidth = outerWidth;
-    this.el.draftTray.style.maxWidth = outerWidth;
 
     this.render();
   }
@@ -522,7 +532,13 @@ export class Controller {
       this.pendingTo = null;
     } else if (draftingNow(game)) {
       this.clearSelection();
+    } else if (this.draftHighlightOn) {
+      // 剛從布子階段離開（下完最後一手，或換成沒有布子的盤式）。
+      // 布子時整盤空格都是「可達格」，不清掉的話會原封不動帶進行棋階段，
+      // 變成每個空格都亮一顆點——換到原版四人時整盤都是點就是這樣來的。
+      this.clearSelection();
     }
+    this.draftHighlightOn = draftingNow(game) && !game.finished;
   }
 
   private render(): void {
@@ -674,17 +690,7 @@ export class Controller {
     }
     this.el.draftTray.classList.remove('hidden');
 
-    const nowKind = game.config.draftKinds?.[game.turn] ?? CLASSIC;
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'draft-tray-title';
-    const tag = document.createElement('span');
-    tag.className = 'draft-tray-tag';
-    tag.textContent = '開場布子';
-    const icon = this.makeTokenIcon(game.current, nowKind, false, true);
-    const label = document.createElement('span');
-    label.textContent = `這手放置：${kindName(nowKind)}`;
-    titleWrap.append(tag, icon, label);
-
+    // 「這手要放什麼」提示文字已經寫得很清楚了，這裡只列各方手上還沒擺的棋子
     const hands = document.createElement('div');
     hands.className = 'draft-hands';
 
@@ -717,7 +723,7 @@ export class Controller {
       hands.append(hand);
     }
 
-    this.el.draftTray.replaceChildren(titleWrap, hands);
+    this.el.draftTray.replaceChildren(hands);
   }
 
   /** 行棋階段的三步驟進度指示（① 選棋 → ② 移動 → ③ 蓋牆） */
