@@ -1,0 +1,312 @@
+import type { GameState, Move } from '../engine/types';
+import { createGame, isLegalMove, setupById, withMove } from '../engine';
+import { AI_PROFILES, chooseMove } from '../ai';
+import type { Difficulty } from '../ai';
+import { PLAYER_THEMES } from '../ui/theme';
+import { makeRoomCode, normalizeRoomCode } from '../net/protocol';
+import { replay } from '../net/replay';
+import type { MoveDoc, RoomDoc, RoomStore, SeatDoc } from '../net/roomstore';
+import { BaseSession } from './types';
+import type { SeatInfo, SessionView } from './types';
+
+export type CloudIntent = { kind: 'create'; setupId: string } | { kind: 'join'; code: string };
+
+export interface CloudOptions {
+  store: RoomStore;
+  clientId: string;
+  name: string;
+  intent: CloudIntent;
+}
+
+/** 建房時房號撞號的重試次數；房號有 32^4 ≈ 100 萬種，撞到算中獎 */
+const CODE_ATTEMPTS = 8;
+/** 電腦思考前的停頓，讓對手看得出來「它正在下」而不是瞬間跳一步 */
+const AI_THINK_DELAY_MS = 450;
+
+/**
+ * 用即時資料庫（Firestore）而不是自架伺服器的連線對局。
+ *
+ * 能這樣做是因為整局的狀態就是「開局設定 + 棋譜」，每個客戶端自己重播。
+ * 資料庫只需要存一個陣列，不需要會下棋，也不需要一直活著的行程，
+ * 所以整個遊戲可以放在 GitHub Pages 這種純靜態空間上。
+ *
+ * 跟自架伺服器版（OnlineSession）的差別：
+ * - 沒有權威伺服器把關，改造過的客戶端能寫進不合法的棋步。但棋譜只能往後加、
+ *   不能改寫，而且每個人重播時遇到不合法的一步就會停下來報錯，不會跟著算錯。
+ * - 電腦對手由房主的瀏覽器代跑（資料庫不會下棋），所以房主關掉頁面，電腦就不會動。
+ */
+export class CloudSession extends BaseSession {
+  private readonly opts: CloudOptions;
+  private readonly store: RoomStore;
+  private code: string | null = null;
+  private room: RoomDoc | null = null;
+  private mySeat = -1;
+  private setupId: string;
+  private game: GameState;
+  private serverMoves: Move[] = [];
+  /** 已經送出、還沒從資料庫繞回來的那一步；只為了讓落子的手感是即時的 */
+  private optimistic: Move | null = null;
+  private status = '連線中…';
+  private notice: string | null = null;
+  private disposed = false;
+  private unsubs: Array<() => void> = [];
+  private aiTimer: ReturnType<typeof setTimeout> | null = null;
+  private aiRunning = false;
+
+  constructor(opts: CloudOptions) {
+    super();
+    this.opts = opts;
+    this.store = opts.store;
+    this.setupId = opts.intent.kind === 'create' ? opts.intent.setupId : '2p4';
+    this.game = createGame(setupById(this.setupId).config);
+    void this.start();
+  }
+
+  // ------------------------------------------------------------ 進房
+
+  private async start(): Promise<void> {
+    try {
+      const code =
+        this.opts.intent.kind === 'create'
+          ? await this.createRoom(this.opts.intent.setupId)
+          : normalizeRoomCode(this.opts.intent.code);
+
+      if (this.disposed) return;
+
+      if (this.opts.intent.kind === 'join') {
+        const existing = await this.store.getRoom(code);
+        if (!existing) {
+          this.fail(`找不到房號 ${code}`);
+          return;
+        }
+        this.setupId = existing.setupId;
+      }
+
+      const seat = await this.store.claimSeat(code, this.opts.clientId, this.opts.name);
+      if (this.disposed) return;
+      if (seat < 0) {
+        this.fail('這間房已經滿了');
+        return;
+      }
+
+      this.code = code;
+      this.mySeat = seat;
+      this.watch(code);
+    } catch (err) {
+      this.fail(`連線失敗：${(err as Error).message}`);
+    }
+  }
+
+  private async createRoom(setupId: string): Promise<string> {
+    const setup = setupById(setupId);
+    for (let i = 0; i < CODE_ATTEMPTS; i++) {
+      const code = makeRoomCode();
+      const seats: SeatDoc[] = Array.from({ length: setup.config.playerCount }, () => ({
+        kind: 'open' as const,
+        owner: null,
+        name: '',
+        difficulty: null,
+      }));
+      const ok = await this.store.createRoom(code, {
+        setupId,
+        hostId: this.opts.clientId,
+        seats,
+        moveCount: 0,
+      });
+      if (ok) return code;
+    }
+    throw new Error('房號產生失敗，請再試一次');
+  }
+
+  private watch(code: string): void {
+    this.unsubs.push(
+      this.store.watchRoom(code, (room) => {
+        if (this.disposed) return;
+        if (!room) {
+          this.fail('房間已經被關閉');
+          return;
+        }
+        const changedSetup = room.setupId !== this.setupId;
+        this.room = room;
+        this.setupId = room.setupId;
+        const seat = room.seats.findIndex((s) => s.owner === this.opts.clientId);
+        if (seat >= 0) this.mySeat = seat;
+        if (changedSetup) this.optimistic = null;
+        this.rebuild();
+      }),
+    );
+    this.unsubs.push(
+      this.store.watchMoves(code, (moves: MoveDoc[]) => {
+        if (this.disposed) return;
+        this.serverMoves = moves.map((m) => ({ from: m.from, to: m.to, wall: m.wall }));
+        // 資料庫是權威的，樂觀套用的那一步到此功成身退
+        this.optimistic = null;
+        this.rebuild();
+      }),
+    );
+  }
+
+  private fail(message: string): void {
+    this.notice = message;
+    this.status = message;
+    this.emit();
+  }
+
+  // ------------------------------------------------------------ 盤面
+
+  private rebuild(): void {
+    const moves = this.optimistic ? [...this.serverMoves, this.optimistic] : this.serverMoves;
+    try {
+      this.game = replay({ setupId: this.setupId, moves });
+      this.notice = null;
+    } catch (err) {
+      this.notice = `棋譜無法重播：${(err as Error).message}`;
+    }
+    this.status = this.describeStatus();
+    this.emit();
+    this.maybeRunAi();
+  }
+
+  private get ready(): boolean {
+    return this.room !== null && this.room.seats.every((s) => s.kind !== 'open');
+  }
+
+  private describeStatus(): string {
+    const room = this.room;
+    if (!room || !this.code) return '連線中…';
+    if (!this.ready) {
+      const open = room.seats.filter((s) => s.kind === 'open').length;
+      return `房號 ${this.code} · 還缺 ${open} 位（把房號或網址給對方）`;
+    }
+    return `房號 ${this.code} · 已連線`;
+  }
+
+  private get isHost(): boolean {
+    return this.room !== null && this.room.hostId === this.opts.clientId;
+  }
+
+  // ------------------------------------------------------------ 電腦對手（房主代跑）
+
+  private maybeRunAi(): void {
+    if (this.aiTimer !== null || this.aiRunning) return;
+    if (!this.isHost || !this.ready || this.game.finished || this.optimistic) return;
+    const seat = this.room?.seats[this.game.current];
+    if (!seat || seat.kind !== 'ai') return;
+
+    const difficulty = (seat.difficulty ?? 'normal') as Difficulty;
+    const at = this.serverMoves.length;
+    this.aiTimer = setTimeout(() => {
+      this.aiTimer = null;
+      // 等待期間別人可能已經重置或換了盤式，條件得重新確認一次
+      if (this.disposed || !this.code || this.serverMoves.length !== at) return;
+      if (!this.isHost || !this.ready || this.game.finished) return;
+      const current = this.room?.seats[this.game.current];
+      if (!current || current.kind !== 'ai') return;
+
+      this.aiRunning = true;
+      const result = chooseMove(this.game, { profile: AI_PROFILES[difficulty] });
+      this.aiRunning = false;
+      if (result) void this.push(result.move, at);
+    }, AI_THINK_DELAY_MS);
+  }
+
+  /** 把一步接上棋譜；被別人搶先時不覆蓋，等資料庫推新狀態過來就好 */
+  private async push(move: Move, at: number): Promise<void> {
+    if (!this.code) return;
+    const ok = await this.store.appendMove(this.code, at, move, this.opts.clientId);
+    if (!ok && !this.disposed) {
+      this.optimistic = null;
+      this.rebuild();
+    }
+  }
+
+  // ------------------------------------------------------------ Session 介面
+
+  view(): SessionView {
+    const seats: SeatInfo[] = (this.room?.seats ?? []).map((seat, index) => ({
+      index,
+      kind: seat.kind === 'open' ? 'open' : seat.kind === 'ai' ? 'ai' : index === this.mySeat ? 'human' : 'remote',
+      label:
+        seat.kind === 'open'
+          ? '等待加入'
+          : seat.name || `${PLAYER_THEMES[index % PLAYER_THEMES.length].name}方`,
+      difficulty: (seat.difficulty ?? undefined) as Difficulty | undefined,
+      mine: index === this.mySeat,
+      connected: true,
+    }));
+
+    const myTurnNow = this.ready && this.mySeat === this.game.current && !this.game.finished;
+
+    return {
+      mode: 'online',
+      game: this.game,
+      setupId: this.setupId,
+      seats,
+      thinking: !myTurnNow && !this.game.finished,
+      canUndo: false,
+      canConfigure: this.isHost && this.game.turn === 0,
+      roomCode: this.code,
+      netStatus: this.status,
+      notice: this.notice,
+    };
+  }
+
+  submit(move: Move): void {
+    if (!this.ready || this.game.finished) return;
+    if (this.mySeat !== this.game.current) return;
+    if (!isLegalMove(this.game, move)) return;
+    const at = this.serverMoves.length;
+    this.optimistic = move;
+    this.game = withMove(this.game, move);
+    this.emit();
+    void this.push(move, at);
+  }
+
+  undo(): void {
+    this.notice = '線上對局不支援悔棋';
+    this.emit();
+  }
+
+  reset(): void {
+    if (!this.code || !this.isHost) {
+      this.notice = '只有房主可以重新開局';
+      this.emit();
+      return;
+    }
+    void this.store.resetMoves(this.code);
+  }
+
+  setSetup(id: string): void {
+    if (!this.code || !this.isHost || this.game.turn !== 0) return;
+    const players = setupById(id).config.playerCount;
+    const old = this.room?.seats ?? [];
+    const seats: SeatDoc[] = Array.from({ length: players }, (_, i) =>
+      old[i] ?? { kind: 'open' as const, owner: null, name: '', difficulty: null },
+    );
+    void this.store.updateRoom(this.code, { setupId: id, seats });
+  }
+
+  setSeat(index: number, kind: 'human' | 'ai' | 'open', difficulty?: Difficulty): void {
+    if (!this.code || !this.isHost || kind === 'human') return;
+    const seats = (this.room?.seats ?? []).map((s) => ({ ...s }));
+    if (!seats[index]) return;
+    seats[index] =
+      kind === 'ai'
+        ? { kind: 'ai', owner: null, name: '電腦', difficulty: difficulty ?? 'normal' }
+        : { kind: 'open', owner: null, name: '', difficulty: null };
+    void this.store.updateRoom(this.code, { seats });
+  }
+
+  leave(): void {
+    this.dispose();
+  }
+
+  override dispose(): void {
+    this.disposed = true;
+    if (this.aiTimer !== null) clearTimeout(this.aiTimer);
+    this.aiTimer = null;
+    for (const un of this.unsubs) un();
+    this.unsubs = [];
+    super.dispose();
+  }
+}

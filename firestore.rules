@@ -1,0 +1,71 @@
+rules_version = '2';
+
+// 貼到 Firebase 主控台 → Firestore Database → 規則。
+//
+// 這些規則能保證的事：
+//   - 只有登入過的人（匿名登入也算）能讀寫
+//   - 棋譜只能往後加，寫下去就不能改寫
+//   - 房主不會被人偷換掉
+//   - 文件欄位與大小都受限，不能拿房間當免費硬碟
+//
+// 這些規則「不」保證棋步合法——在規則語言裡重播一整盤圍牆棋並不實際。
+// 合法性由每個客戶端重播時把關：遇到不合法的一步會停下來報錯，不會跟著算錯。
+// 所以這套適合跟朋友玩，不適合有人會認真作弊的場合。
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+
+    function validSeats(seats) {
+      return seats is list && seats.size() >= 2 && seats.size() <= 4;
+    }
+
+    match /rooms/{code} {
+      allow read: if signedIn();
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(
+             ['setupId', 'hostId', 'seats', 'moveCount', 'createdAt', 'updatedAt'])
+        && request.resource.data.setupId is string
+        && request.resource.data.setupId.size() < 16
+        && request.resource.data.hostId is string
+        && request.resource.data.hostId.size() < 64
+        && request.resource.data.moveCount == 0
+        && validSeats(request.resource.data.seats);
+
+      allow update: if signedIn()
+        && request.resource.data.keys().hasOnly(
+             ['setupId', 'hostId', 'seats', 'moveCount', 'createdAt', 'updatedAt'])
+        // 房主固定，換盤式與改座位的權限由客戶端依 hostId 判斷
+        && request.resource.data.hostId == resource.data.hostId
+        && request.resource.data.setupId is string
+        && request.resource.data.setupId.size() < 16
+        && validSeats(request.resource.data.seats)
+        // 步數只能 +1（下一步）或歸零（重新開局），不能任意跳動
+        && (request.resource.data.moveCount == resource.data.moveCount + 1
+            || request.resource.data.moveCount == resource.data.moveCount
+            || request.resource.data.moveCount == 0);
+
+      allow delete: if false;
+
+      match /moves/{index} {
+        allow read: if signedIn();
+
+        // 棋步只能新增，不能修改——棋譜是只進不出的流水帳
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['i', 'by', 'from', 'to', 'wall'])
+          && request.resource.data.i is int
+          && request.resource.data.i >= 0
+          && request.resource.data.from is int
+          && request.resource.data.to is int
+          && request.resource.data.wall is int
+          && request.resource.data.wall >= 0
+          && request.resource.data.by is string
+          && request.resource.data.by.size() < 64;
+
+        allow update: if false;
+        // 重新開局要能清掉
+        allow delete: if signedIn();
+      }
+    }
+  }
+}

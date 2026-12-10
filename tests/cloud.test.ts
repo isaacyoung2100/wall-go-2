@@ -1,0 +1,275 @@
+import { describe, expect, it } from 'vitest';
+import { CloudSession } from '../src/session/cloud';
+import { FakeStore } from './fake-store';
+import { legalMoves } from '../src/engine/game';
+import { setupById } from '../src/engine/setups';
+
+/** 等所有已排入的 microtask 跑完（FakeStore 的 Promise 都是立即解決的） */
+const flush = () => new Promise((r) => setTimeout(r, 0));
+
+async function host(store: FakeStore, setupId = '2p4') {
+  const s = new CloudSession({ store, clientId: 'host-1', name: '房主', intent: { kind: 'create', setupId } });
+  await flush();
+  return s;
+}
+
+async function guest(store: FakeStore, code: string, clientId = 'guest-1', name = '客人') {
+  const s = new CloudSession({ store, clientId, name, intent: { kind: 'join', code } });
+  await flush();
+  return s;
+}
+
+describe('CloudSession 進房', () => {
+  it('建房會產生房號，房主坐第一個位子', async () => {
+    const store = new FakeStore();
+    const s = await host(store);
+    const v = s.view();
+    expect(v.roomCode).toMatch(/^[A-Z0-9]{4}$/);
+    expect(v.seats).toHaveLength(2);
+    expect(v.seats[0].mine).toBe(true);
+    expect(v.seats[1].kind).toBe('open');
+    s.dispose();
+  });
+
+  it('座位數跟著盤式走', async () => {
+    const store = new FakeStore();
+    const s = await host(store, '4p2');
+    expect(s.view().seats).toHaveLength(4);
+    expect(setupById('4p2').config.playerCount).toBe(4);
+    s.dispose();
+  });
+
+  it('第二個人加入會拿到下一個空位，雙方都看到滿員', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+
+    expect(b.view().seats[1].mine).toBe(true);
+    expect(b.view().seats[0].kind).toBe('remote');
+    expect(a.view().netStatus).toContain('已連線');
+    expect(b.view().netStatus).toContain('已連線');
+    a.dispose();
+    b.dispose();
+  });
+
+  it('同一個 clientId 重新加入會回到原座位', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b1 = await guest(store, code, 'guest-1');
+    expect(b1.view().seats[1].mine).toBe(true);
+    b1.dispose();
+
+    const b2 = await guest(store, code, 'guest-1');
+    expect(b2.view().seats[1].mine).toBe(true);
+    expect(store.roomOf(code)!.seats.filter((s) => s.owner === 'guest-1')).toHaveLength(1);
+    a.dispose();
+    b2.dispose();
+  });
+
+  it('房間滿了就進不去，而且會講原因', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b = await guest(store, code, 'guest-1');
+    const c = await guest(store, code, 'guest-2');
+
+    expect(c.view().roomCode).toBeNull();
+    expect(c.view().notice).toContain('滿');
+    a.dispose();
+    b.dispose();
+    c.dispose();
+  });
+
+  it('房號不存在會講清楚，不會卡在連線中', async () => {
+    const store = new FakeStore();
+    const s = await guest(store, 'ZZZZ');
+    expect(s.view().notice).toContain('找不到房號');
+    s.dispose();
+  });
+});
+
+describe('CloudSession 對局同步', () => {
+  it('一方下棋，另一方重播出同樣的盤面', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+
+    const move = legalMoves(a.view().game)[0];
+    a.submit(move);
+    await flush();
+
+    expect(store.movesOf(code)).toHaveLength(1);
+    expect(b.view().game.history).toHaveLength(1);
+    expect(b.view().game.walls).toEqual(a.view().game.walls);
+    expect(b.view().game.current).toBe(1);
+    a.dispose();
+    b.dispose();
+  });
+
+  it('不是你的回合，送出會被忽略', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+
+    const move = legalMoves(b.view().game)[0];
+    b.submit(move); // 現在是 0 號的回合，b 是 1 號
+    await flush();
+
+    expect(store.movesOf(code)).toHaveLength(0);
+    a.dispose();
+    b.dispose();
+  });
+
+  it('兩個人搶同一個索引，只有一個寫得進去', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const move = legalMoves(a.view().game)[0];
+
+    const [first, second] = await Promise.all([
+      store.appendMove(code, 0, move, 'host-1'),
+      store.appendMove(code, 0, move, 'guest-1'),
+    ]);
+
+    expect([first, second].filter(Boolean)).toHaveLength(1);
+    expect(store.movesOf(code)).toHaveLength(1);
+    a.dispose();
+  });
+
+  it('棋譜只往後加，索引連續', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+
+    for (let i = 0; i < 4; i++) {
+      const turn = i % 2 === 0 ? a : b;
+      const move = legalMoves(turn.view().game)[0];
+      turn.submit(move);
+      await flush();
+    }
+
+    expect(store.movesOf(code).map((m) => m.i)).toEqual([0, 1, 2, 3]);
+    a.dispose();
+    b.dispose();
+  });
+});
+
+describe('CloudSession 房主權限', () => {
+  it('房主換盤式，座位數跟著改，客人也看得到', async () => {
+    const store = new FakeStore();
+    const a = await host(store, '2p4');
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+
+    a.setSetup('4p2');
+    await flush();
+
+    expect(a.view().seats).toHaveLength(4);
+    expect(b.view().seats).toHaveLength(4);
+    expect(b.view().setupId).toBe('4p2');
+    a.dispose();
+    b.dispose();
+  });
+
+  it('不是房主就不能換盤式', async () => {
+    const store = new FakeStore();
+    const a = await host(store, '2p4');
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+
+    b.setSetup('4p2');
+    await flush();
+
+    expect(store.roomOf(code)!.setupId).toBe('2p4');
+    a.dispose();
+    b.dispose();
+  });
+
+  it('房主可以把空位改成電腦', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+
+    a.setSeat(1, 'ai', 'easy');
+    await flush();
+
+    expect(store.roomOf(code)!.seats[1]).toMatchObject({ kind: 'ai', difficulty: 'easy' });
+    expect(a.view().netStatus).toContain('已連線');
+    a.dispose();
+  });
+
+  it('重新開局會清空棋譜', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+
+    a.submit(legalMoves(a.view().game)[0]);
+    await flush();
+    expect(store.movesOf(code)).toHaveLength(1);
+
+    a.reset();
+    await flush();
+
+    expect(store.movesOf(code)).toHaveLength(0);
+    expect(a.view().game.history).toHaveLength(0);
+    expect(b.view().game.history).toHaveLength(0);
+    a.dispose();
+    b.dispose();
+  });
+
+  it('線上對局不給悔棋', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    a.undo();
+    expect(a.view().canUndo).toBe(false);
+    expect(a.view().notice).toContain('悔棋');
+    a.dispose();
+  });
+});
+
+describe('CloudSession 電腦對手', () => {
+  it('房主的瀏覽器會代跑電腦座位', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+
+    a.setSeat(1, 'ai', 'easy');
+    await flush();
+
+    // 0 號是房主自己，先下一步讓輪到電腦
+    a.submit(legalMoves(a.view().game)[0]);
+    await new Promise((r) => setTimeout(r, 900));
+
+    expect(store.movesOf(code).length).toBeGreaterThanOrEqual(2);
+    expect(store.movesOf(code)[1].by).toBe('host-1');
+    a.dispose();
+  });
+
+  it('不是房主就不會代跑電腦，避免兩邊重複下', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    a.setSeat(1, 'ai', 'easy');
+    await flush();
+    a.dispose(); // 房主離開，沒有人代跑電腦了
+
+    const b = await guest(store, code, 'guest-1');
+    await new Promise((r) => setTimeout(r, 700));
+
+    expect(store.movesOf(code)).toHaveLength(0);
+    b.dispose();
+  });
+});

@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-server
+.git
+tests
+scripts/bench.ts
+scripts/duel.ts
+scripts/timing.ts
+scripts/tune.ts
+scripts/find3p.ts
+scripts/verify3p.ts
+scripts/setups-check.ts

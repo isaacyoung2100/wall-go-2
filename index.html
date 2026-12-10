@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <title>圍牆棋 Wall Go</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="mark"></span>
+          <div>
+            <h1>圍牆棋</h1>
+            <p>移動一步，蓋一道牆，把地圈起來</p>
+          </div>
+        </div>
+        <div class="status-box">
+          <div class="status" id="status"></div>
+          <div class="hint" id="hint"></div>
+        </div>
+      </header>
+
+      <main class="layout">
+        <section class="board-wrap" id="boardWrap">
+          <canvas id="board"></canvas>
+          <div class="result hidden" id="result"></div>
+        </section>
+
+        <aside class="panel">
+          <div class="card">
+            <h2>領地</h2>
+            <div class="scores" id="scores"></div>
+            <p class="legend">左邊是<b>已封閉、不會再變</b>的領地，右邊 <span class="est">~</span> 是依目前距離推估的最終結果。</p>
+          </div>
+
+          <div class="card">
+            <h2>對局</h2>
+            <div class="modes">
+              <button type="button" id="modeLocal" class="mode active">同一台裝置</button>
+              <button type="button" id="modeOnline" class="mode">線上對戰</button>
+            </div>
+            <label class="field" id="setupField">
+              <span>盤式</span>
+              <select id="setup"></select>
+            </label>
+            <div class="seats" id="seats"></div>
+            <div class="buttons">
+              <button type="button" id="newGame" class="primary">新局</button>
+              <button type="button" id="undo">悔棋</button>
+              <button type="button" id="influence">勢力範圍</button>
+            </div>
+          </div>
+
+          <div class="card hidden" id="netCard">
+            <h2>連線</h2>
+            <div id="netIdle">
+              <label class="field">
+                <span>暱稱</span>
+                <input id="playerName" maxlength="12" placeholder="玩家" autocomplete="nickname" />
+              </label>
+              <button type="button" id="createRoom" class="primary wide">建立房間</button>
+              <div class="join-row">
+                <input id="joinCode" maxlength="8" placeholder="輸入房號" autocomplete="off" spellcheck="false" />
+                <button type="button" id="joinRoom">加入</button>
+              </div>
+              <p class="small">建立房間後把房號或邀請連結傳給朋友，各自用自己的裝置開同一個網址就能一起下。</p>
+            </div>
+            <div id="netActive" class="hidden">
+              <div class="room-code"><span id="roomCode"></span></div>
+              <button type="button" id="copyLink" class="wide">複製邀請連結</button>
+              <p class="net-status" id="netStatus"></p>
+              <button type="button" id="leaveRoom">離開房間</button>
+            </div>
+            <p class="notice hidden" id="netNotice"></p>
+          </div>
+
+          <details class="card rules">
+            <summary>怎麼玩</summary>
+            <ol>
+              <li>輪到你時，挑一枚自己的棋子，移動 <b>0 到 2 格</b>（上下左右，不能穿過牆或其他棋子）。</li>
+              <li>移動完，<b>必須</b>在落點的某一邊蓋下一道牆。牆蓋了就不能拆。</li>
+              <li>當所有棋子都被牆分隔開、再也碰不到別人時，對局結束。</li>
+              <li>你圈住的格子數就是分數，最多者勝。沒有任何棋子的封閉區域不算分。</li>
+            </ol>
+            <p class="small">點自己的棋子選取；再點一次同一枚棋子＝原地不動。按 Esc 取消，按 U 悔棋。</p>
+          </details>
+        </aside>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

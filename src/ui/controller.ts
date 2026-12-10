@@ -1,0 +1,598 @@
+import type { Cell, GameState, Move, WallId } from '../engine/types';
+import { SETUPS, components, legalWalls, reachable, score, winners } from '../engine';
+import { AI_PROFILES, estimate, influenceMap } from '../ai';
+import type { Difficulty } from '../ai';
+import { normalizeRoomCode } from '../net/protocol';
+import { LocalSession } from '../session/local';
+import { loadPlayerName, savePlayerName } from '../session/online';
+import { createOnlineSession, onlineAvailable } from '../session/connect';
+import type { Session, SessionView } from '../session/types';
+import { lastMoveOf } from '../session/types';
+import { themeOf } from './theme';
+import type { BoardLayout } from './layout';
+import { cellAtPoint, computeLayout, wallAtPoint } from './layout';
+import { draw } from './render';
+import type { BoardView } from './render';
+
+interface Elements {
+  canvas: HTMLCanvasElement;
+  boardWrap: HTMLElement;
+  status: HTMLElement;
+  hint: HTMLElement;
+  scores: HTMLElement;
+  setup: HTMLSelectElement;
+  setupField: HTMLElement;
+  seats: HTMLElement;
+  newGame: HTMLButtonElement;
+  undo: HTMLButtonElement;
+  influence: HTMLButtonElement;
+  result: HTMLElement;
+  modeLocal: HTMLButtonElement;
+  modeOnline: HTMLButtonElement;
+  netCard: HTMLElement;
+  netIdle: HTMLElement;
+  netActive: HTMLElement;
+  playerName: HTMLInputElement;
+  createRoom: HTMLButtonElement;
+  joinCode: HTMLInputElement;
+  joinRoom: HTMLButtonElement;
+  roomCode: HTMLElement;
+  copyLink: HTMLButtonElement;
+  leaveRoom: HTMLButtonElement;
+  netStatus: HTMLElement;
+  netNotice: HTMLElement;
+}
+
+export class Controller {
+  private readonly el: Elements;
+  private readonly ctx: CanvasRenderingContext2D;
+
+  private session!: Session;
+  private layout: BoardLayout;
+  private setupId = SETUPS[0].id;
+
+  private selected: Cell | null = null;
+  private pendingTo: Cell | null = null;
+  private reachCells: Cell[] = [];
+  private wallChoices: WallId[] = [];
+  private hoverCell = -1;
+  private hoverWall = -1;
+  private showInfluence = true;
+  private raf: number | null = null;
+  private seenTurn = -1;
+  private seenMode = '';
+  private seatSignature = '';
+  /**
+   * 使用者選的分頁。刻意跟 session 的 mode 分開：按下「線上對戰」到真的進房之間，
+   * session 仍然是本機的，若用 session.mode 推導分頁狀態就會切過去切不回來。
+   */
+  private uiMode: 'local' | 'online' = 'local';
+
+  constructor(el: Elements) {
+    this.el = el;
+    const ctx = el.canvas.getContext('2d');
+    if (!ctx) throw new Error('canvas 2d context unavailable');
+    this.ctx = ctx;
+    this.layout = computeLayout(7, 640);
+
+    this.buildSetupOptions();
+    this.wireEvents();
+    this.el.playerName.value = loadPlayerName();
+
+    const invited = new URLSearchParams(location.search).get('room');
+    if (invited) {
+      this.el.joinCode.value = normalizeRoomCode(invited);
+      this.useOnline({ kind: 'join', code: normalizeRoomCode(invited) });
+    } else {
+      this.useLocal();
+    }
+  }
+
+  // ------------------------------------------------------------ session 切換
+
+  private adopt(session: Session): void {
+    this.session?.dispose();
+    this.session = session;
+    this.clearSelection();
+    this.seenTurn = -1;
+    this.seatSignature = '';
+    session.onChange(() => this.onSessionChange());
+    this.resize();
+    this.refresh();
+  }
+
+  private useLocal(): void {
+    this.adopt(new LocalSession(this.setupId));
+  }
+
+  private useOnline(intent: { kind: 'create'; setupId: string } | { kind: 'join'; code: string }): void {
+    const name = this.el.playerName.value.trim().slice(0, 12);
+    savePlayerName(name);
+    this.uiMode = 'online';
+    const session = createOnlineSession(name || '玩家', intent);
+    if (!session) {
+      this.showNotice('這個版本沒有設定連線方式，無法線上對戰');
+      return;
+    }
+    this.adopt(session);
+  }
+
+  private onSessionChange(): void {
+    const view = this.session.view();
+    // 盤面被換掉（對手出手、伺服器同步、新局）就取消手上的選取
+    if (view.game.turn !== this.seenTurn || view.mode !== this.seenMode) {
+      this.clearSelection();
+      this.seenTurn = view.game.turn;
+      this.seenMode = view.mode;
+    }
+    this.refresh();
+  }
+
+  // ------------------------------------------------------------ 初始化
+
+  private buildSetupOptions(): void {
+    this.el.setup.innerHTML = SETUPS.map((s) => `<option value="${s.id}">${s.label}</option>`).join('');
+    this.el.setup.value = this.setupId;
+  }
+
+  private wireEvents(): void {
+    const { canvas } = this.el;
+    canvas.addEventListener('pointermove', (ev) => this.onPointerMove(ev));
+    canvas.addEventListener('pointerleave', () => {
+      this.hoverCell = -1;
+      this.hoverWall = -1;
+      this.render();
+    });
+    canvas.addEventListener('pointerdown', (ev) => {
+      ev.preventDefault();
+      this.onPointerDown(ev);
+    });
+
+    this.el.setup.addEventListener('change', () => {
+      this.setupId = this.el.setup.value;
+      this.session.setSetup(this.setupId);
+    });
+    this.el.newGame.addEventListener('click', () => this.session.reset());
+    this.el.undo.addEventListener('click', () => this.session.undo());
+    this.el.influence.addEventListener('click', () => {
+      this.showInfluence = !this.showInfluence;
+      this.refresh();
+    });
+
+    this.el.modeLocal.addEventListener('click', () => {
+      this.uiMode = 'local';
+      this.el.netNotice.classList.add('hidden');
+      if (this.session.view().mode === 'online') this.useLocal();
+      else this.refresh();
+    });
+    this.el.modeOnline.addEventListener('click', () => {
+      this.uiMode = 'online';
+      this.refresh();
+    });
+
+    this.el.createRoom.addEventListener('click', () => this.useOnline({ kind: 'create', setupId: this.setupId }));
+    this.el.joinRoom.addEventListener('click', () => {
+      const code = normalizeRoomCode(this.el.joinCode.value);
+      if (code.length < 4) {
+        this.showNotice('請輸入 4 碼房號');
+        return;
+      }
+      this.useOnline({ kind: 'join', code });
+    });
+    this.el.joinCode.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') this.el.joinRoom.click();
+    });
+    this.el.leaveRoom.addEventListener('click', () => {
+      history.replaceState(null, '', location.pathname);
+      this.uiMode = 'local';
+      this.el.netNotice.classList.add('hidden');
+      this.useLocal();
+    });
+    this.el.copyLink.addEventListener('click', () => this.copyInvite());
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        this.clearSelection();
+        this.refresh();
+      }
+      if ((ev.key === 'u' || ev.key === 'U') && document.activeElement?.tagName !== 'INPUT') this.session.undo();
+    });
+
+    new ResizeObserver(() => this.resize()).observe(this.el.boardWrap);
+  }
+
+  private async copyInvite(): Promise<void> {
+    const code = this.session.view().roomCode;
+    if (!code) return;
+    const link = `${location.origin}${location.pathname}?room=${code}`;
+    try {
+      await navigator.clipboard.writeText(link);
+      this.el.copyLink.textContent = '已複製！';
+      window.setTimeout(() => (this.el.copyLink.textContent = '複製邀請連結'), 1600);
+    } catch {
+      this.showNotice(link);
+    }
+  }
+
+  private showNotice(text: string): void {
+    this.el.netNotice.textContent = text;
+    this.el.netNotice.classList.remove('hidden');
+  }
+
+  // ------------------------------------------------------------ 版面
+
+  private resize(): void {
+    const view = this.session?.view();
+    const size = view?.game.config.size ?? 7;
+    // 寬螢幕時棋盤要跟右側面板並排，所以也受視窗高度限制；
+    // 窄螢幕是單欄排版，棋盤只看寬度，讓頁面自然往下捲就好。
+    const wide = window.innerWidth >= 900;
+    const heightCap = wide ? window.innerHeight - 170 : Number.POSITIVE_INFINITY;
+    const available = Math.min(this.el.boardWrap.clientWidth || 640, heightCap, 720);
+    this.layout = computeLayout(size, Math.max(280, available));
+    const dpr = window.devicePixelRatio || 1;
+    const { canvas } = this.el;
+    canvas.width = Math.round(this.layout.extent * dpr);
+    canvas.height = Math.round(this.layout.extent * dpr);
+    canvas.style.width = `${this.layout.extent}px`;
+    canvas.style.height = `${this.layout.extent}px`;
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.render();
+  }
+
+  private pointerPos(ev: PointerEvent): { x: number; y: number } {
+    const rect = this.el.canvas.getBoundingClientRect();
+    return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+  }
+
+  // ------------------------------------------------------------ 互動
+
+  private get game(): GameState {
+    return this.session.view().game;
+  }
+
+  private get myTurn(): boolean {
+    const view = this.session.view();
+    if (view.game.finished) return false;
+    const seat = view.seats[view.game.current];
+    return !!seat?.mine && !view.thinking;
+  }
+
+  private onPointerMove(ev: PointerEvent): void {
+    const { x, y } = this.pointerPos(ev);
+    const prevCell = this.hoverCell;
+    const prevWall = this.hoverWall;
+    this.hoverWall = this.wallChoices.length > 0 ? wallAtPoint(this.layout, this.wallChoices, x, y) : -1;
+    this.hoverCell = this.hoverWall >= 0 ? -1 : cellAtPoint(this.layout, x, y);
+    if (this.hoverCell !== prevCell || this.hoverWall !== prevWall) this.render();
+  }
+
+  private onPointerDown(ev: PointerEvent): void {
+    if (!this.myTurn) return;
+    const { x, y } = this.pointerPos(ev);
+
+    if (this.pendingTo !== null) {
+      const wall = wallAtPoint(this.layout, this.wallChoices, x, y);
+      if (wall >= 0) {
+        this.commit({ from: this.selected as Cell, to: this.pendingTo, wall });
+        return;
+      }
+      const cell = cellAtPoint(this.layout, x, y);
+      if (cell === this.pendingTo) return;
+      this.clearSelection();
+      this.handleSelection(cell);
+      this.refresh();
+      return;
+    }
+
+    this.handleSelection(cellAtPoint(this.layout, x, y));
+    this.refresh();
+  }
+
+  private handleSelection(cell: Cell): void {
+    const game = this.game;
+    if (cell < 0) {
+      this.clearSelection();
+      return;
+    }
+    if (game.owner[cell] === game.current) {
+      // 再點一次同一枚棋子 = 原地不動，直接進入選牆
+      if (this.selected === cell) this.setPending(cell);
+      else this.select(cell);
+      return;
+    }
+    if (this.selected !== null && this.reachCells.includes(cell)) {
+      this.setPending(cell);
+      return;
+    }
+    this.clearSelection();
+  }
+
+  private select(cell: Cell): void {
+    this.selected = cell;
+    this.pendingTo = null;
+    this.reachCells = reachable(this.game, cell);
+    this.wallChoices = [];
+  }
+
+  private setPending(cell: Cell): void {
+    this.pendingTo = cell;
+    this.wallChoices = legalWalls(this.game, cell);
+    this.reachCells = [];
+    if (this.wallChoices.length === 0) this.clearSelection();
+  }
+
+  private clearSelection(): void {
+    this.selected = null;
+    this.pendingTo = null;
+    this.reachCells = [];
+    this.wallChoices = [];
+    this.hoverWall = -1;
+  }
+
+  private commit(move: Move): void {
+    this.clearSelection();
+    this.session.submit(move);
+    this.refresh();
+  }
+
+  // ------------------------------------------------------------ 畫面更新
+
+  private refresh(): void {
+    const view = this.session.view();
+    this.seenTurn = view.game.turn;
+    this.seenMode = view.mode;
+    this.updateHud(view);
+    this.render();
+  }
+
+  private render(): void {
+    if (!this.session) return;
+    const game = this.game;
+    const { compOf, list } = components(game);
+    const view: BoardView = {
+      game,
+      layout: this.layout,
+      selected: this.selected,
+      pendingTo: this.pendingTo,
+      reachable: this.reachCells,
+      wallChoices: this.wallChoices,
+      hoverCell: this.hoverCell,
+      hoverWall: this.hoverWall,
+      showInfluence: this.showInfluence,
+      lastMove: lastMoveOf(game),
+      compOf,
+      compOwners: list.map((c) => c.owners),
+      influence: influenceMap(game),
+      pulse: performance.now(),
+    };
+    draw(this.ctx, view);
+
+    // 只有在等玩家選牆時才持續重繪，讓候選位置有呼吸般的提示
+    if (this.wallChoices.length > 0 && this.raf === null) {
+      this.raf = window.requestAnimationFrame(() => {
+        this.raf = null;
+        this.render();
+      });
+    }
+  }
+
+  private refreshModeButtons(): void {
+    this.el.modeLocal.classList.toggle('active', this.uiMode === 'local');
+    this.el.modeOnline.classList.toggle('active', this.uiMode === 'online');
+    this.el.netCard.classList.toggle('hidden', this.uiMode === 'local');
+  }
+
+  private updateHud(view: SessionView): void {
+    const game = view.game;
+    const breakdown = score(game);
+    const est = estimate(game, new Array<number>(game.config.playerCount).fill(0));
+
+    this.refreshModeButtons();
+    this.renderScores(view, breakdown.scores, est);
+    this.renderSeats(view);
+    this.renderNet(view);
+
+    this.el.setup.value = view.setupId;
+    this.el.setup.disabled = !view.canConfigure;
+    this.el.setupField.classList.toggle('disabled', !view.canConfigure);
+    this.el.newGame.disabled = view.mode === 'online' && !view.canConfigure && !game.finished;
+    this.el.undo.disabled = !view.canUndo;
+
+    if (game.finished) {
+      this.renderResult(view, breakdown.scores, breakdown.neutral);
+      return;
+    }
+    this.el.result.classList.add('hidden');
+
+    const theme = themeOf(game.current);
+    const seat = view.seats[game.current];
+    this.el.status.innerHTML = `<span class="dot" style="background:${theme.base}"></span> ${
+      seat?.mine && view.seats.filter((x) => x.mine).length === 1 ? '輪到你' : `${this.nameOf(view, game.current)} 的回合`
+    }`;
+    this.el.hint.textContent = this.hintFor(view, seat?.kind);
+  }
+
+  /**
+   * 怎麼稱呼某個座位。
+   * 只有在「我只操作一個座位」時才叫「你」——本機多人輪流下的時候每個座位都是我，
+   * 全叫「你」反而分不出誰是誰，這時一律用顏色稱呼。
+   */
+  private nameOf(view: SessionView, index: number): string {
+    const seat = view.seats[index];
+    const soleController = view.seats.filter((s) => s.mine).length === 1;
+    if (seat?.mine && soleController) return '你';
+    return seat?.label ?? `${themeOf(index).name}方`;
+  }
+
+  private hintFor(view: SessionView, kind: string | undefined): string {
+    if (this.uiMode === 'online' && !onlineAvailable()) {
+      return '這個版本沒有啟用線上對戰 —— 改用「同一台裝置」就能一起玩';
+    }
+    if (this.uiMode === 'online' && view.mode === 'local') {
+      return '尚未連線 —— 在右邊建立房間或輸入房號加入；棋盤仍可先自己練習';
+    }
+    if (view.mode === 'online' && view.roomCode && view.seats.some((s) => s.kind === 'open')) {
+      return '把房號或邀請連結傳給朋友，人到齊就開始';
+    }
+    if (kind === 'ai') return '電腦思考中…';
+    if (kind === 'remote') return '等待對手出手…';
+    if (!view.seats[view.game.current]?.mine) return '等待這一方出手…';
+    if (this.pendingTo !== null) return '選一道牆蓋下去（點旁邊可取消）';
+    if (this.selected !== null) return '點亮起的格子移動，或再點一次棋子表示原地不動';
+    return '點自己的棋子開始';
+  }
+
+  private renderScores(view: SessionView, scores: number[], est: number[]): void {
+    this.el.scores.innerHTML = '';
+    view.seats.forEach((seat, index) => {
+      const theme = themeOf(index);
+      const row = document.createElement('div');
+      row.className = 'score-row';
+      if (index === view.game.current && !view.game.finished) row.classList.add('active');
+      row.innerHTML = `
+        <span class="dot" style="background:${theme.base}"></span>
+        <span class="who">${this.nameOf(view, index)}<small>${this.seatBadge(seat.kind, seat.difficulty)}</small></span>
+        <span class="num" title="已經封閉、不會再變的領地">${scores[index] ?? 0}</span>
+        <span class="est" title="依目前距離推估的最終領地">~${est[index] ?? 0}</span>
+      `;
+      this.el.scores.append(row);
+    });
+  }
+
+  private seatBadge(kind: string, difficulty?: Difficulty): string {
+    if (kind === 'ai') return ` 電腦·${AI_PROFILES[difficulty ?? 'normal'].label}`;
+    if (kind === 'remote') return ' 線上';
+    if (kind === 'open') return ' 空位';
+    return '';
+  }
+
+  private renderSeats(view: SessionView): void {
+    // 座位列含有下拉選單，每次重畫都會讓展開中的選單關掉、焦點跑掉，
+    // 所以只有在內容真的變了才重建。
+    const signature = [
+      view.mode,
+      view.canConfigure,
+      ...view.seats.map((s) => [s.kind, s.label, s.difficulty, s.mine, s.connected].join(",")),
+    ].join("|");
+    if (signature === this.seatSignature) return;
+    this.seatSignature = signature;
+
+    this.el.seats.innerHTML = '';
+    view.seats.forEach((seat, index) => {
+      const row = document.createElement('div');
+      row.className = 'seat';
+      row.innerHTML = `<span class="dot" style="background:${themeOf(index).base}"></span>`;
+
+      const name = document.createElement('span');
+      name.className = 'seat-name';
+      name.textContent = seat.mine ? `${seat.label}（你）` : seat.label;
+      if (seat.kind === 'human' && !seat.connected) name.textContent += '（離線）';
+      row.append(name);
+
+      if (view.mode === 'local') {
+        const kind = document.createElement('select');
+        kind.innerHTML = '<option value="human">玩家</option><option value="ai">電腦</option>';
+        kind.value = seat.kind === 'ai' ? 'ai' : 'human';
+        kind.addEventListener('change', () => this.session.setSeat(index, kind.value as 'human' | 'ai'));
+        row.append(kind);
+
+        const diff = document.createElement('select');
+        diff.innerHTML = Object.values(AI_PROFILES).map((p) => `<option value="${p.id}">${p.label}</option>`).join('');
+        diff.value = seat.difficulty ?? 'normal';
+        diff.disabled = seat.kind !== 'ai';
+        diff.addEventListener('change', () => this.session.setSeat(index, 'ai', diff.value as Difficulty));
+        row.append(diff);
+      } else {
+        const action = document.createElement('button');
+        action.className = 'tiny';
+        const isAi = seat.kind === 'ai';
+        action.textContent = isAi ? '改回空位' : '改成電腦';
+        action.disabled = !view.canConfigure || seat.kind === 'human' || seat.kind === 'remote';
+        action.addEventListener('click', () => this.session.setSeat(index, isAi ? 'open' : 'ai'));
+        row.append(action);
+      }
+      this.el.seats.append(row);
+    });
+  }
+
+  private renderNet(view: SessionView): void {
+    if (this.uiMode !== 'online') {
+      this.el.netNotice.classList.add('hidden');
+      return;
+    }
+    if (!onlineAvailable()) {
+      // 這份前端部署在純靜態空間（例如 GitHub Pages），沒有連線伺服器可用
+      this.el.netIdle.classList.add('hidden');
+      this.el.netActive.classList.add('hidden');
+      this.showNotice(
+        '這個版本沒有設定連線方式，所以不能跟別的裝置連線對戰。' +
+          '同一台裝置的多人對戰與電腦對手都正常可用。',
+      );
+      return;
+    }
+    const inRoom = view.roomCode !== null;
+    this.el.netIdle.classList.toggle('hidden', inRoom);
+    this.el.netActive.classList.toggle('hidden', !inRoom);
+    this.el.roomCode.textContent = view.roomCode ?? '';
+    this.el.netStatus.textContent = view.netStatus ?? '';
+    if (view.notice) this.showNotice(view.notice);
+    else this.el.netNotice.classList.add('hidden');
+  }
+
+  private renderResult(view: SessionView, scores: number[], neutral: number): void {
+    const game = view.game;
+    const win = winners(game);
+    const names = win.map((p) => this.nameOf(view, p)).join('、');
+    const headline = win.length > 1 ? `平手：${names}` : `${names} 獲勝`;
+    this.el.status.textContent = headline;
+    this.el.hint.textContent = `共 ${game.turn} 回合 · 中立 ${neutral} 格`;
+    this.el.result.classList.remove('hidden');
+    this.el.result.innerHTML = `
+      <div class="result-card">
+        <h2>${headline}</h2>
+        <div class="result-scores">${scores
+          .map((s, p) => `<span style="color:${themeOf(p).base}">${themeOf(p).name} ${s}</span>`)
+          .join('')}</div>
+        <button type="button" id="resultNew">再來一局</button>
+      </div>
+    `;
+    document.getElementById('resultNew')?.addEventListener('click', () => this.session.reset());
+  }
+}
+
+export function mount(): Controller {
+  const pick = <T extends HTMLElement>(id: string): T => {
+    const node = document.getElementById(id);
+    if (!node) throw new Error(`missing element: #${id}`);
+    return node as T;
+  };
+  return new Controller({
+    canvas: pick<HTMLCanvasElement>('board'),
+    boardWrap: pick('boardWrap'),
+    status: pick('status'),
+    hint: pick('hint'),
+    scores: pick('scores'),
+    setup: pick<HTMLSelectElement>('setup'),
+    setupField: pick('setupField'),
+    seats: pick('seats'),
+    newGame: pick<HTMLButtonElement>('newGame'),
+    undo: pick<HTMLButtonElement>('undo'),
+    influence: pick<HTMLButtonElement>('influence'),
+    result: pick('result'),
+    modeLocal: pick<HTMLButtonElement>('modeLocal'),
+    modeOnline: pick<HTMLButtonElement>('modeOnline'),
+    netCard: pick('netCard'),
+    netIdle: pick('netIdle'),
+    netActive: pick('netActive'),
+    playerName: pick<HTMLInputElement>('playerName'),
+    createRoom: pick<HTMLButtonElement>('createRoom'),
+    joinCode: pick<HTMLInputElement>('joinCode'),
+    joinRoom: pick<HTMLButtonElement>('joinRoom'),
+    roomCode: pick('roomCode'),
+    copyLink: pick<HTMLButtonElement>('copyLink'),
+    leaveRoom: pick<HTMLButtonElement>('leaveRoom'),
+    netStatus: pick('netStatus'),
+    netNotice: pick('netNotice'),
+  });
+}

@@ -1,0 +1,9 @@
+node_modules
+dist
+dist-server
+
+# Firebase 模擬器的產物
+firebase-debug.log
+firestore-debug.log
+*-debug.log
+.firebase/

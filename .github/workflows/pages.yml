@@ -1,0 +1,67 @@
+name: pages
+
+# 推送到 main 時：先跑測試，通過才把 dist 部署到 GitHub Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      # GitHub Pages 只能放靜態檔，跑不了 WebSocket 伺服器。線上對戰有兩條路：
+      #
+      # 1. Firestore（推薦，不必養伺服器）：到 repo 的 Settings → Secrets and
+      #    variables → Actions → Variables 新增 FIREBASE_API_KEY、
+      #    FIREBASE_PROJECT_ID、FIREBASE_APP_ID。設定步驟見 README。
+      # 2. 自架 WebSocket 伺服器：新增 WALLGO_WS = wss://你的網域/ws。
+      #
+      # 兩個都沒設，頁面會明講「沒有啟用線上對戰」，而不是一直重試連不上的位址。
+      - name: Build
+        env:
+          VITE_WALLGO_WS: ${{ vars.WALLGO_WS || 'off' }}
+          VITE_FIREBASE_API_KEY: ${{ vars.FIREBASE_API_KEY }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_APP_ID: ${{ vars.FIREBASE_APP_ID }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.FIREBASE_AUTH_DOMAIN }}
+        run: npm run build:web
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,13 @@
+# Render 部署設定（免費方案即可，支援 WebSocket）
+# 用法：把這個 repo 推到 GitHub，在 Render 選 Blueprint 指向這個檔案
+services:
+  - type: web
+    name: wall-go
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"

@@ -1,0 +1,117 @@
+import type { Move } from '../src/engine/types';
+import type { MoveDoc, RoomDoc, RoomStore } from '../src/net/roomstore';
+
+/**
+ * 記憶體版的 RoomStore，給測試用。
+ *
+ * 刻意模仿 Firestore 的兩個關鍵性質：
+ * 1. 寫入後訂閱者會收到通知（這裡是同步觸發，省去測試等待）。
+ * 2. appendMove 帶索引檢查，搶輸的人拿到 false 而不是覆蓋別人的棋。
+ */
+export class FakeStore implements RoomStore {
+  private rooms = new Map<string, RoomDoc>();
+  private moves = new Map<string, MoveDoc[]>();
+  private roomSubs = new Map<string, Array<(room: RoomDoc | null) => void>>();
+  private moveSubs = new Map<string, Array<(moves: MoveDoc[]) => void>>();
+  /** 測試可以觀察實際發生的寫入次數 */
+  appendCalls = 0;
+
+  async createRoom(code: string, room: RoomDoc): Promise<boolean> {
+    if (this.rooms.has(code)) return false;
+    this.rooms.set(code, structuredClone(room));
+    this.moves.set(code, []);
+    return true;
+  }
+
+  async getRoom(code: string): Promise<RoomDoc | null> {
+    const room = this.rooms.get(code);
+    return room ? structuredClone(room) : null;
+  }
+
+  watchRoom(code: string, cb: (room: RoomDoc | null) => void): () => void {
+    const list = this.roomSubs.get(code) ?? [];
+    list.push(cb);
+    this.roomSubs.set(code, list);
+    const room = this.rooms.get(code);
+    cb(room ? structuredClone(room) : null);
+    return () => {
+      const cur = this.roomSubs.get(code) ?? [];
+      this.roomSubs.set(code, cur.filter((f) => f !== cb));
+    };
+  }
+
+  watchMoves(code: string, cb: (moves: MoveDoc[]) => void): () => void {
+    const list = this.moveSubs.get(code) ?? [];
+    list.push(cb);
+    this.moveSubs.set(code, list);
+    cb(structuredClone(this.moves.get(code) ?? []));
+    return () => {
+      const cur = this.moveSubs.get(code) ?? [];
+      this.moveSubs.set(code, cur.filter((f) => f !== cb));
+    };
+  }
+
+  async claimSeat(code: string, clientId: string, name: string): Promise<number> {
+    const room = this.rooms.get(code);
+    if (!room) return -1;
+    const mine = room.seats.findIndex((s) => s.owner === clientId);
+    if (mine >= 0) return mine;
+    const open = room.seats.findIndex((s) => s.kind === 'open');
+    if (open < 0) return -1;
+    room.seats[open] = { kind: 'human', owner: clientId, name, difficulty: null };
+    this.notifyRoom(code);
+    return open;
+  }
+
+  async appendMove(code: string, expectedIndex: number, move: Move, by: string): Promise<boolean> {
+    this.appendCalls++;
+    const list = this.moves.get(code);
+    const room = this.rooms.get(code);
+    if (!list || !room) return false;
+    if (list.length !== expectedIndex) return false;
+    list.push({ i: expectedIndex, by, ...move });
+    room.moveCount = list.length;
+    this.notifyMoves(code);
+    return true;
+  }
+
+  async updateRoom(code: string, patch: Partial<RoomDoc>): Promise<void> {
+    const room = this.rooms.get(code);
+    if (!room) return;
+    Object.assign(room, structuredClone(patch));
+    this.notifyRoom(code);
+  }
+
+  async resetMoves(code: string): Promise<void> {
+    this.moves.set(code, []);
+    const room = this.rooms.get(code);
+    if (room) room.moveCount = 0;
+    this.notifyMoves(code);
+    this.notifyRoom(code);
+  }
+
+  /** 測試輔助：目前的棋譜 */
+  movesOf(code: string): MoveDoc[] {
+    return structuredClone(this.moves.get(code) ?? []);
+  }
+
+  roomOf(code: string): RoomDoc | null {
+    const room = this.rooms.get(code);
+    return room ? structuredClone(room) : null;
+  }
+
+  /** 測試輔助：目前存在的房號 */
+  codes(): string[] {
+    return [...this.rooms.keys()];
+  }
+
+  private notifyRoom(code: string): void {
+    const room = this.rooms.get(code);
+    for (const cb of this.roomSubs.get(code) ?? []) cb(room ? structuredClone(room) : null);
+  }
+
+  private notifyMoves(code: string): void {
+    const list = this.moves.get(code) ?? [];
+    for (const cb of this.moveSubs.get(code) ?? []) cb(structuredClone(list));
+  }
+}
