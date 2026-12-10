@@ -185,7 +185,10 @@ export function mountSetupCards(
     head.append(heading, note);
 
     const grid = document.createElement('div');
-    grid.className = `setup-grid cols-${group.items.length}`;
+    // 兩組一律兩欄，卡片與盤面縮圖就都是同一個尺寸。
+    // 原版有三種，最後一張自己佔一列——縮圖要看得懂才有做卡片的意義，
+    // 為了排整齊把它縮小反而本末倒置。
+    grid.className = 'setup-grid';
 
     for (const setup of group.items) {
       const copy = cardCopy(setup);

@@ -666,21 +666,17 @@ canvas {
 
 .setup-grid {
   display: grid;
-  gap: 8px;
-}
-
-.setup-grid.cols-2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.setup-grid.cols-3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .setup-card {
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: flex-start;
+  /* 有些卡片有標籤列、有些沒有，固定一個最低高度才不會一列高一列矮 */
+  min-height: 154px;
   gap: 7px;
   padding: 9px 6px;
   border-radius: 12px;
@@ -709,11 +705,6 @@ canvas {
   height: 74px;
   display: block;
   border-radius: 7px;
-}
-
-.setup-grid.cols-3 .mini-board {
-  width: 60px;
-  height: 60px;
 }
 
 .setup-meta {
