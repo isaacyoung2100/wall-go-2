@@ -32,6 +32,7 @@ const SEAT = Number(process.env.SEAT ?? 0);
 const LEVEL = (process.env.LEVEL ?? 'normal') as Difficulty;
 const [CL, CT, CW] = (process.env.CANVAS ?? '32,183.67,584').split(',').map(Number);
 const SCALE = Number(process.env.SCALE ?? 0.78125);
+const PREFER_BREAK = process.env.PREFER_BREAK === '1';
 
 function layout(size: number, available: number) {
   const extent = Math.max(260, Math.floor(available));
@@ -85,14 +86,30 @@ async function main() {
   }
   if (state.current !== SEAT) { console.log(`還沒輪到你（現在是玩家${state.current + 1}）`); return; }
 
-  // 優先挑不破牆的一步：破牆在介面上要先按按鈕，流程不同，手動點比較麻煩
+  const all = legalMoves(state);
+  const breakers = all.filter(hasBreak);
   const best = chooseMove(state, { profile: AI_PROFILES[LEVEL] });
   let move = best?.move;
-  if (move && hasBreak(move)) {
-    const plain = legalMoves(state).filter((m) => !hasBreak(m));
+  if (PREFER_BREAK && breakers.length) {
+    // 專門要測介面上的破牆流程時，有得破就一定破
+    move = hasBreak(move ?? breakers[0]) ? move : breakers[0];
+  } else if (move && hasBreak(move)) {
+    // 平常優先挑不破牆的一步：破牆在介面上流程不同，手動點比較麻煩
+    const plain = all.filter((m) => !hasBreak(m));
     if (plain.length) move = plain[(Math.random() * plain.length) | 0];
   }
   if (!move) { console.log('沒棋可下'); return; }
+  console.log(`（這一手有 ${breakers.length} 種破牆走法可選）`);
+
+  if (hasBreak(move)) {
+    console.log(`破牆：破掉 #${move.brk}，從 ${name(move.from)} 穿過去到 ${name(move.to)}，再蓋牆 #${move.wall}`);
+    console.log(`  點1 棋子 ${name(move.from)}  ${cellPx(move.from).join(',')}`);
+    console.log('  點2 按畫面上的「⚡ 破牆」按鈕');
+    console.log(`  點3 要破的牆 #${move.brk}  ${wallPx(move.brk!).join(',')}`);
+    console.log(`  點4 落點 ${name(move.to)}  ${cellPx(move.to).join(',')}`);
+    console.log(`  點5 新牆 #${move.wall}  ${wallPx(move.wall).join(',')}`);
+    return;
+  }
 
   if (draftingNow(state)) {
     console.log(`布子階段：在 ${name(move.to)} 連點兩下`);
