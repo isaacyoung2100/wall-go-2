@@ -10,8 +10,22 @@ import { AI_PROFILES, chooseMove } from '../src/ai/index';
 import type { Difficulty } from '../src/ai/index';
 import type { Cell, Move, WallId } from '../src/engine/index';
 
-const PROJECT = process.env.FIREBASE_PROJECT_ID ?? 'wall-go-fc955';
-const KEY = process.env.FIREBASE_API_KEY ?? 'AIzaSyBPnh8Dz6uRzYbvTGDgZh0XoByfzC9_4SM';
+function requireEnv(name: string): string {
+  const v = process.env[name];
+  if (!v) {
+    console.error(
+      `缺少環境變數 ${name}。\n` +
+        '值在 GitHub repo 的 Settings → Secrets and variables → Actions → Variables 裡，' +
+        '或直接看線上版網頁原始碼（這些是公開識別碼，不是密碼；把關的是 firestore.rules）。\n' +
+        '用法：FIREBASE_API_KEY=... FIREBASE_PROJECT_ID=... npx tsx <script>',
+    );
+    process.exit(1);
+  }
+  return v;
+}
+
+const KEY = requireEnv('FIREBASE_API_KEY');
+const PROJECT = requireEnv('FIREBASE_PROJECT_ID');
 const BASE = `https://firestore.googleapis.com/v1/projects/${PROJECT}/databases/(default)/documents`;
 const ROOM = process.env.ROOM!;
 const SEAT = Number(process.env.SEAT ?? 0);

@@ -349,7 +349,11 @@ npx tsx scripts/break-usage.ts   # 破牆在實戰中的使用率（規則寫對
 單元測試用的是記憶體裡的假 store，碰不到 Firestore 與權限規則。要驗整條線就得真的
 連線下一盤：
 
+兩支腳本都要用環境變數給 `FIREBASE_API_KEY` 與 `FIREBASE_PROJECT_ID`（值在 repo 的
+Actions Variables 裡；這些是公開識別碼，但寫死在原始碼裡會一直觸發 GitHub 的密鑰掃描）：
+
 ```bash
+export FIREBASE_API_KEY=... FIREBASE_PROJECT_ID=...
 npx tsx scripts/e2e-online.ts                       # 每位玩家一組獨立匿名身分，全程走真的 Firestore
 SETUP=3p-ii SCRIPT_SEATS=0,2 npx tsx scripts/e2e-online.ts   # 留一個座位給真人，用瀏覽器加入
 ROOM=XXXX SEAT=1 npx tsx scripts/ui-hint.ts         # 算出真人這一手該下哪、該點畫面哪裡
