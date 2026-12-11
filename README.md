@@ -145,6 +145,24 @@ Settings → Secrets and variables → Actions → Variables 新增 `WALLGO_WS`�
 這些值是公開識別碼，不是密碼，放在前端是正常的；真正的把關在 `firestore.rules`。
 推一次 main，部署完就能跨裝置對戰了。
 
+**房間會不會一直累積？**
+
+房主離開「沒人加入、也還沒下過棋」的房間時，前端會順手把它刪掉（`CloudSession.deleteIfAbandoned`），
+所以點開又關掉的測試房不會留下來。建房時也會清掉同一個房號底下殘留的孤兒棋譜。
+
+真的下過棋的房間則會一直留著。房間與棋步都已經寫了 `expiresAt` 欄位，本來要交給
+Firestore 的存留時間（TTL）政策自動刪除，但 **TTL 需要 Blaze 方案**——免費的 Spark
+方案建不了政策，Google Cloud 主控台會回 `403: billing disabled`。所以目前那個欄位
+沒有任何東西在讀它。
+
+要開啟的話：專案升級 Blaze 之後，到
+[Google Cloud 主控台的 TTL 頁面](https://console.cloud.google.com/firestore/databases/-default-/ttl)
+加兩條政策，集合群組分別是 `rooms` 和 `moves`、時間戳記欄位都填 `expiresAt`、偏移填 0。
+**兩條都要加**：Firestore 的 TTL 不會連帶刪子集合，只加 `rooms` 的話房間會消失、
+棋譜卻會永遠留著。程式與規則都不必再動。
+
+不開也沒關係：一局大約 18 KB，免費方案的 1 GiB 放得下約五萬局。
+
 **設錯了會看到什麼**
 
 介面會把 Firebase 的原始錯誤直接顯示出來，照這張表對就知道漏了哪一步：
