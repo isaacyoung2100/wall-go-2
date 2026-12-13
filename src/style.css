@@ -1248,7 +1248,10 @@ button.toggled {
 
 .invite-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* 桌機沒有 navigator.share，「分享給朋友」會整顆隱藏——用 auto-flow
+     讓剩下的「複製連結」自己撐滿，不要只佔半格 */
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
   gap: 8px;
   margin: 10px 0 16px;
 }
