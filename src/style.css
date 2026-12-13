@@ -326,14 +326,22 @@ body {
   color: #7dd3fc;
 }
 
-.draft-hands {
+/* 布子輪序條：整個順序攤出來，看得到「同一方連放兩枚」是排好的 */
+.draft-order {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 9px;
 }
 
-.draft-hand {
+.draft-caption {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: var(--dim);
+}
+
+.draft-slots {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -341,21 +349,19 @@ body {
   border-radius: 9px;
   background: rgba(0, 0, 0, 0.26);
   border: 1px solid rgba(255, 255, 255, 0.06);
-  font-size: 12px;
+}
+
+.draft-slots .draft-done {
+  opacity: 0.28;
+}
+
+.draft-slots .draft-todo {
+  opacity: 0.72;
+}
+
+.draft-note {
+  font-size: 11.5px;
   color: var(--dim);
-}
-
-.draft-hand.active {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(255, 255, 255, 0.18);
-  color: var(--text);
-  font-weight: 600;
-}
-
-.draft-hand-tokens {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
 }
 
 .dot {
@@ -365,6 +371,39 @@ body {
   display: inline-block;
   flex: none;
   box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+}
+
+.seat-first {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
+.first-move {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 7px 10px;
+  border-radius: 11px;
+  background: rgba(56, 189, 248, 0.07);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+}
+
+.first-move-label {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.result-meta {
+  font-size: 12px;
+  color: var(--dim);
+  margin-top: 2px;
 }
 
 .break-btn {
@@ -646,6 +685,43 @@ canvas {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 6px;
+}
+
+button.setup-group-head {
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 4px 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.setup-group-head:hover .setup-group-title {
+  color: var(--accent);
+}
+
+/* 標題靠左撐開，附註與三角形就會並排在右邊 */
+button.setup-group-head .setup-group-title {
+  margin-right: auto;
+}
+
+.setup-group-caret {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 0;
+  height: 0;
+  border-left: 4.5px solid transparent;
+  border-right: 4.5px solid transparent;
+  border-top: 5px solid var(--dim);
+  transition: transform 130ms ease;
+}
+
+.setup-group.folded .setup-group-caret {
+  transform: rotate(-90deg);
+}
+
+.setup-group.folded .setup-grid {
+  display: none;
 }
 
 .setup-group-title {

@@ -78,6 +78,9 @@ interface Elements {
   gameCopyLink: HTMLButtonElement;
   gameLeave: HTMLButtonElement;
   backMenu: HTMLButtonElement;
+  rulesList: HTMLElement;
+  rulesFoot: HTMLElement;
+  firstMoveRow: HTMLElement;
   playerName: HTMLInputElement;
   createRoom: HTMLButtonElement;
   joinCode: HTMLInputElement;
@@ -128,6 +131,12 @@ export class Controller {
   private activeAnim: ActiveAnim | null = null;
   private screen: Screen = 'home';
   private pendingMode: 'local' | 'ai' | 'online' = 'local';
+  /** 「自己跟電腦下」時由誰先出手 */
+  private firstMove: 'me' | 'ai' = 'me';
+  private rulesSignature = '';
+  /** 對弈時長：從看到 turn 0（開局）算到終局。中途才加入線上房就不計時 */
+  private clockStart: number | null = null;
+  private clockEnd: number | null = null;
 
   constructor(el: Elements) {
     this.el = el;
@@ -194,6 +203,7 @@ export class Controller {
         ? '先選規則，開好房間後把連結傳給朋友。'
         : '先選規則，再決定每個位子坐的是人還是電腦。';
     this.el.setupPicker.classList.toggle('hidden', joining);
+    this.setupPicker.reveal(this.setupId);
     this.el.seatsBlock.classList.toggle('hidden', online);
     this.el.nameBlock.classList.toggle('hidden', !online);
     this.el.startGame.classList.toggle('hidden', online);
@@ -209,16 +219,46 @@ export class Controller {
       );
     }
     if (!online) this.applySeatDefaults();
+    // 先 showScreen 再畫先手列：renderFirstMove 看的是 this.screen，順序反了就不會顯示
     this.showScreen('setup');
+    this.renderFirstMove();
   }
 
-  /** 「同一台裝置」全部是人，「自己跟電腦下」只有第一個位子是人 */
+  /** 「同一台裝置」全部是人；「自己跟電腦下」只留一個位子給人，位置由先手設定決定 */
   private applySeatDefaults(): void {
     const count = this.session.view().seats.length;
+    const mySeat = this.pendingMode === 'ai' && this.firstMove === 'ai' ? 1 : 0;
     for (let i = 0; i < count; i++) {
-      if (this.pendingMode === 'ai') this.session.setSeat(i, i === 0 ? 'human' : 'ai', 'normal');
+      if (this.pendingMode === 'ai') this.session.setSeat(i, i === mySeat ? 'human' : 'ai', 'normal');
       else this.session.setSeat(i, 'human');
     }
+  }
+
+  /** 設定頁的「先手」：只有跟電腦下時才需要，人跟人輪流就是座位順序 */
+  private renderFirstMove(): void {
+    const show = this.screen === 'setup' && this.pendingMode === 'ai';
+    this.el.firstMoveRow.classList.toggle('hidden', !show);
+    if (!show) return;
+    this.el.firstMoveRow.replaceChildren();
+    const label = document.createElement('span');
+    label.className = 'first-move-label';
+    label.textContent = '先手';
+    this.el.firstMoveRow.append(
+      label,
+      this.segmented(
+        [
+          { value: 'me', label: '我先下' },
+          { value: 'ai', label: '電腦先下' },
+        ],
+        this.firstMove,
+        false,
+        (v) => {
+          this.firstMove = v as 'me' | 'ai';
+          this.applySeatDefaults();
+          this.renderFirstMove();
+        },
+      ),
+    );
   }
 
   private leaveRoom(): void {
@@ -641,6 +681,7 @@ export class Controller {
 
   private refresh(): void {
     const view = this.session.view();
+    this.tickClock(view);
     if (this.screen === 'lobby' && view.roomCode) {
       // 線上房沒有「房主按開始」這一步——規則與資料格式都不需要為它改動。
       // 人到齊（沒有空位了）或是已經有人下過棋，就自動把棋盤拉出來。
@@ -655,6 +696,31 @@ export class Controller {
     this.syncDraftHighlight(view);
     this.updateHud(view);
     this.render();
+  }
+
+  /** turn 0 開始計時；中途加入的線上房看不到 turn 0，就不顯示時長 */
+  private tickClock(view: SessionView): void {
+    if (view.game.turn === 0 && !view.game.finished) {
+      // 還沒有人出手就一直把起點往後推，計到的就是「第一手到終局」。
+      // 只在 clockStart 是 null 時設的話，重新開局會沿用上一盤的起點。
+      this.clockStart = Date.now();
+      this.clockEnd = null;
+      return;
+    }
+    if (view.game.finished && this.clockStart !== null && this.clockEnd === null) {
+      this.clockEnd = Date.now();
+    }
+  }
+
+  private elapsedText(): string | null {
+    if (this.clockStart === null || this.clockEnd === null) return null;
+    const total = Math.max(0, Math.round((this.clockEnd - this.clockStart) / 1000));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const sec = total % 60;
+    if (h > 0) return `${h} 小時 ${m} 分`;
+    if (m > 0) return `${m} 分 ${sec} 秒`;
+    return `${sec} 秒`;
   }
 
   private syncDraftHighlight(view: SessionView): void {
@@ -748,6 +814,7 @@ export class Controller {
     this.el.app.style.setProperty('--turn-color', game.finished ? '#94a3b8' : activeTheme.base);
 
     this.renderPieceGuide(view.setupId);
+    this.renderRules(view);
     this.renderDraftTray(view);
     this.renderStepFlow(view);
     this.renderTerritoryBar(game, breakdown.scores, est);
@@ -822,40 +889,94 @@ export class Controller {
     }
     this.el.draftTray.classList.remove('hidden');
 
-    // 「這手要放什麼」提示文字已經寫得很清楚了，這裡只列各方手上還沒擺的棋子
-    const hands = document.createElement('div');
-    hands.className = 'draft-hands';
+    // 列出整個布子輪序，而不是各方手上剩幾枚。蛇行順序會讓同一方連放兩枚
+    // （雙人是 青→橙→橙→青），不把順序攤出來，對手突然連下兩手會像是出了錯。
+    const order = game.config.draftOrder;
+    const strip = document.createElement('div');
+    strip.className = 'draft-order';
 
-    let highlightedNext = false;
-    for (let p = 0; p < game.config.playerCount; p++) {
-      const remaining: Array<{ kind: number; isImmediateNext: boolean }> = [];
-      for (let i = game.turn; i < game.config.draftOrder.length; i++) {
-        if (game.config.draftOrder[i] !== p) continue;
-        const isImmediateNext = !highlightedNext && i === game.turn;
-        if (isImmediateNext) highlightedNext = true;
-        remaining.push({ kind: game.config.draftKinds?.[i] ?? CLASSIC, isImmediateNext });
-      }
+    const caption = document.createElement('span');
+    caption.className = 'draft-caption';
+    caption.textContent = '布子順序';
+    strip.append(caption);
 
-      const hand = document.createElement('div');
-      hand.className = `draft-hand${p === game.current ? ' active' : ''}`;
-      const who = document.createElement('span');
-      who.textContent = `${this.nameOf(view, p)}待放`;
-      const tokens = document.createElement('span');
-      tokens.className = 'draft-hand-tokens';
-      if (remaining.length === 0) {
-        const done = document.createElement('small');
-        done.textContent = '已放完';
-        tokens.append(done);
-      } else {
-        for (const item of remaining) {
-          tokens.append(this.makeTokenIcon(p, item.kind, true, item.isImmediateNext));
-        }
-      }
-      hand.append(who, tokens);
-      hands.append(hand);
+    const slots = document.createElement('span');
+    slots.className = 'draft-slots';
+    order.forEach((player, i) => {
+      const token = this.makeTokenIcon(player, game.config.draftKinds?.[i] ?? CLASSIC, true, i === game.turn);
+      token.classList.add(i < game.turn ? 'draft-done' : i === game.turn ? 'draft-now' : 'draft-todo');
+      slots.append(token);
+    });
+    strip.append(slots);
+
+    const doubled = order.some((p, i) => i > 0 && order[i - 1] === p);
+    if (doubled) {
+      const note = document.createElement('span');
+      note.className = 'draft-note';
+      note.textContent = '蛇行：中間同一方連放兩枚';
+      strip.append(note);
     }
 
-    this.el.draftTray.replaceChildren(hands);
+    this.el.draftTray.replaceChildren(strip);
+  }
+
+  /**
+   * 規則速覽只列這個盤式用得到的條目。
+   * 本來是五種盤式的規則全寫在一起，II 跟原版的走法完全不同卻疊在同一張清單上，
+   * 等於要讀的人自己分辨哪幾條跟眼前這盤有關。
+   */
+  private renderRules(view: SessionView): void {
+    const setup = setupById(view.setupId);
+    const cfg = view.game.config;
+    if (this.rulesSignature === view.setupId) return;
+    this.rulesSignature = view.setupId;
+
+    const items: string[] = [];
+    if (cfg.draftOrder.length > 0) {
+      const doubled = cfg.draftOrder.some((p, i) => i > 0 && cfg.draftOrder[i - 1] === p);
+      items.push(
+        `<b>開場布子</b>：每人要先輪流放 ${setup.draftPerPlayer} 枚棋子（點空格放下），放完才開始行棋。` +
+          (doubled
+            ? '順序是<b>蛇行</b>——例如雙人是「青→橙→橙→青」，所以<b>中間會有同一方連放兩枚</b>，那不是出錯。'
+            : ''),
+      );
+    }
+    items.push('輪到你時挑一枚自己的棋子移動，移動完<b>必須</b>在落點的某一邊蓋下一道牆。');
+    if (setup.isSequel) {
+      items.push(
+        '棋子分兩種走法：<br /><b>方形 ▢</b>——直線走 1 或 2 格，<b>不能轉彎</b>，走兩格時中間那格必須是空的。' +
+          '<br /><b>圓形 ●</b>——走一格，然後可以選擇<b>左轉或右轉再走一格</b>，所以走得到斜角、但走不到直線兩格。' +
+          '<br />兩種都<b>不能原地不動</b>。',
+      );
+    } else {
+      items.push('棋子沒有種類之分：移動 <b>0 到 2 格</b>，可以轉彎，也可以原地不動只蓋牆。');
+    }
+    if ((cfg.breakBudget ?? 0) > 0) {
+      items.push(
+        `<b>破牆</b>：每人整局有 <b>${cfg.breakBudget} 次</b>。按下「⚡ 破牆」後，只能破掉` +
+          '<b>擋住你這一步路徑的那道牆</b>，棋子必須從破開的缺口走過去；破掉的牆永久移除，' +
+          '走完這回合照常要蓋一道新牆。',
+      );
+    }
+    items.push(
+      cfg.wallBudget > 0
+        ? `每人整局只有 <b>${cfg.wallBudget} 道牆</b>，牆用完就不能再出手。`
+        : '<b>不設牆數上限</b>，想蓋幾道就蓋幾道。',
+    );
+    items.push(
+      cfg.wallBudget > 0
+        ? '當所有棋子都被牆分隔開、或所有人的牆都用完時，對局結束。'
+        : '當所有棋子都被牆分隔開時，對局結束。',
+    );
+    items.push(
+      '你獨佔的封閉區域格數就是分數，最多者勝。沒有棋子的區域、以及還有兩方棋子共存的區域，都不算分。',
+    );
+    items.push('同分時先比<b>最大的單一領地</b>，還是一樣才是平手。');
+
+    this.el.rulesList.innerHTML = items.map((text) => `<li>${text}</li>`).join('');
+    this.el.rulesFoot.textContent = cfg.allowStay
+      ? '點自己的棋子選取；再點一次同一枚棋子＝原地不動。按 Esc 取消，按 U 悔棋。'
+      : '點自己的棋子選取。按 Esc 取消，按 U 悔棋。';
   }
 
   /** 行棋階段的三步驟進度指示（① 選棋 → ② 移動 → ③ 蓋牆） */
@@ -1114,6 +1235,12 @@ export class Controller {
       name.textContent = seat.mine && view.mode === 'online' ? `${seat.label}（你）` : seat.label;
       if (seat.kind === 'human' && !seat.connected) name.textContent += '（離線）';
       id.append(this.dot(themeOf(index).base), name);
+      if (index === 0) {
+        const first = document.createElement('span');
+        first.className = 'seat-first';
+        first.textContent = '先手';
+        id.append(first);
+      }
       top.append(id);
 
       if (view.mode === 'local') {
@@ -1248,10 +1375,18 @@ export class Controller {
     const headline = win.length > 1 ? `平手：${names}` : `${names} 獲勝`;
     this.el.status.textContent = headline;
     const contested = score(game).contested;
-    const reason = isTerminal(game) ? '全部圍完' : '牆用完';
+    // 不是「圍完」就只剩兩種收法：牆用完（只有原版有牆數上限），
+    // 或是所有人都被封死動不了——II 不限牆數，寫「牆用完」是錯的。
+    const reason = isTerminal(game)
+      ? '全部圍完'
+      : game.config.wallBudget > 0
+        ? '牆用完'
+        : '大家都動不了';
+    const elapsed = this.elapsedText();
     this.el.hint.textContent =
       `${reason} · 共 ${game.turn} 回合 · 中立 ${neutral} 格` +
-      (contested > 0 ? ` · 未分出 ${contested} 格（不計分）` : '');
+      (contested > 0 ? ` · 未分出 ${contested} 格（不計分）` : '') +
+      (elapsed ? ` · 對弈 ${elapsed}` : '');
     this.el.result.classList.remove('hidden');
     const card = document.createElement('div');
     card.className = 'result-card';
@@ -1268,13 +1403,17 @@ export class Controller {
       line.append(span);
     });
 
+    const meta = document.createElement('div');
+    meta.className = 'result-meta';
+    meta.textContent = elapsed ? `${game.turn} 回合 · 對弈 ${elapsed}` : `${game.turn} 回合`;
+
     const again = document.createElement('button');
     again.type = 'button';
     again.id = 'resultNew';
     again.textContent = '再來一局';
     again.addEventListener('click', () => this.session.reset());
 
-    card.append(title, line, again);
+    card.append(title, line, meta, again);
     this.el.result.replaceChildren(card);
   }
 }
@@ -1329,6 +1468,9 @@ export function mount(): Controller {
     gameCopyLink: pick<HTMLButtonElement>('gameCopyLink'),
     gameLeave: pick<HTMLButtonElement>('gameLeave'),
     backMenu: pick<HTMLButtonElement>('backMenu'),
+    rulesList: pick('rulesList'),
+    rulesFoot: pick('rulesFoot'),
+    firstMoveRow: pick('firstMoveRow'),
     playerName: pick<HTMLInputElement>('playerName'),
     createRoom: pick<HTMLButtonElement>('createRoom'),
     joinCode: pick<HTMLInputElement>('joinCode'),

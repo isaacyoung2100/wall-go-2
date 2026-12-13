@@ -145,6 +145,8 @@ function cardCopy(setup: SetupInfo): { title: string; subtitle: string; badges: 
 
 export interface SetupPickerHandle {
   update(selectedId: string, disabled: boolean): void;
+  /** 進設定頁時呼叫：選中的盤式若在收起來的那組裡，就把那組打開 */
+  reveal(selectedId: string): void;
 }
 
 export function mountSetupCards(
@@ -155,26 +157,38 @@ export function mountSetupCards(
   const buttons = new Map<string, HTMLButtonElement>();
   container.replaceChildren();
 
-  const groups: Array<{ title: string; note: string; items: SetupInfo[]; sequel: boolean }> = [
+  const groups: Array<{
+    title: string;
+    note: string;
+    items: SetupInfo[];
+    sequel: boolean;
+    /** 預設收起來：現在預設玩的是 II，一代三張卡攤開會把座位與難度擠到看不見 */
+    foldable: boolean;
+  }> = [
     {
       title: '牆壁圍棋 II',
       note: '方形與圓形走法不同',
       items: SETUPS.filter((s) => s.isSequel),
       sequel: true,
+      foldable: false,
     },
     {
-      title: '原版',
+      title: '牆壁圍棋 1',
       note: '0–2 格 · 限 20 牆',
       items: SETUPS.filter((s) => !s.isSequel),
       sequel: false,
+      foldable: true,
     },
   ];
+
+  /** 可收折的那組：記住 section，選到它裡面的盤式時要自己打開 */
+  const foldables: Array<{ section: HTMLElement; head: HTMLElement; ids: Set<string> }> = [];
 
   for (const group of groups) {
     const section = document.createElement('div');
     section.className = `setup-group${group.sequel ? ' is-sequel' : ''}`;
 
-    const head = document.createElement('div');
+    const head = document.createElement(group.foldable ? 'button' : 'div');
     head.className = 'setup-group-head';
     const heading = document.createElement('span');
     heading.className = 'setup-group-title';
@@ -183,6 +197,21 @@ export function mountSetupCards(
     note.className = 'setup-group-note';
     note.textContent = group.note;
     head.append(heading, note);
+
+    if (head instanceof HTMLButtonElement) {
+      head.type = 'button';
+      const caret = document.createElement('span');
+      caret.className = 'setup-group-caret';
+      caret.setAttribute('aria-hidden', 'true');
+      head.append(caret);
+      section.classList.add('folded');
+      head.setAttribute('aria-expanded', 'false');
+      head.addEventListener('click', () => {
+        const folded = section.classList.toggle('folded');
+        head.setAttribute('aria-expanded', String(!folded));
+      });
+      foldables.push({ section, head, ids: new Set(group.items.map((item) => item.id)) });
+    }
 
     const grid = document.createElement('div');
     // 兩組一律兩欄，卡片與盤面縮圖就都是同一個尺寸。
@@ -231,8 +260,23 @@ export function mountSetupCards(
     container.append(section);
   }
 
+  const reveal = (selectedId: string): void => {
+    for (const fold of foldables) {
+      if (!fold.ids.has(selectedId)) continue;
+      fold.section.classList.remove('folded');
+      fold.head.setAttribute('aria-expanded', 'true');
+    }
+  };
+
+  let lastSelected: string | null = null;
   const update = (selectedId: string, disabled: boolean): void => {
     container.classList.toggle('disabled', disabled);
+    // 選到收起來那組裡的盤式時自動展開，不然選了什麼完全看不見。
+    // 只在選擇真的換過時才展開——否則使用者手動收起來會馬上被彈回去。
+    if (selectedId !== lastSelected) {
+      reveal(selectedId);
+      lastSelected = selectedId;
+    }
     for (const [id, btn] of buttons) {
       const active = id === selectedId;
       btn.classList.toggle('active', active);
@@ -242,5 +286,5 @@ export function mountSetupCards(
   };
 
   update(initialId, false);
-  return { update };
+  return { update, reveal };
 }
