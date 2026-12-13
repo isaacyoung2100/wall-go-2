@@ -993,31 +993,319 @@ button.toggled {
   display: none !important;
 }
 
-/* ---------------------------------------------------------- 模式切換 */
+/* ---------------------------------------------------------- 開始畫面 */
 
-.modes {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 5px;
-  background: rgba(0, 0, 0, 0.32);
-  padding: 4px;
-  border-radius: 11px;
-  margin-bottom: 13px;
+/*
+ * 一進站不再直接丟一盤已經開好的局——先問要怎麼玩。lichess 的首頁、
+ * skribbl 的 create private room 都是這個骨架：選完玩法才給你棋盤，
+ * 而開好房之後，邀請連結就是等待畫面上最大的東西。
+ */
+.start {
+  flex: 1;
+  display: flex;
+  align-items: safe center;
+  justify-content: center;
+  /* 底下不留內距：設定頁的「開始對局」是 sticky 的，留了內距就會有一條縫，
+     後面的盤式卡片會從縫裡露出來。卡片自己的 padding 已經夠了。 */
+  padding: 10px 0 0;
+  min-height: 0;
+  overflow-y: auto;
 }
 
-.mode {
-  background: transparent;
-  border: 1px solid transparent;
-  padding: 7px 4px;
+.start-step {
+  width: 100%;
+  max-width: 460px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px 20px 22px;
+}
+
+.start-lead,
+.start-title {
+  margin: 0 0 14px;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+.start-sub {
+  margin: -8px 0 16px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--dim);
+}
+
+.start-foot {
+  margin: 16px 0 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.mode-card {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  text-align: left;
+  background: var(--card-secondary);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  padding: 14px 15px;
+  margin-bottom: 9px;
+  transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
+}
+
+.mode-card:hover {
+  border-color: var(--line-strong);
+  background: #16203353;
+}
+
+.mode-card:active {
+  transform: scale(0.99);
+}
+
+.mode-card.featured {
+  border-color: rgba(56, 189, 248, 0.5);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.mode-card.featured:hover {
+  border-color: rgba(56, 189, 248, 0.75);
+  background: rgba(56, 189, 248, 0.13);
+}
+
+.mode-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mode-text b {
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.mode-text small {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--dim);
+}
+
+/* 三個小記號：兩枚棋子代表兩個人、一枚代表共用一台、方形代表電腦 */
+.mode-mark {
+  position: relative;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 34px;
+}
+
+.mode-mark::before,
+.mode-mark::after {
+  content: '';
+  position: absolute;
+  box-sizing: border-box;
+}
+
+.mark-online::before,
+.mark-online::after {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  top: 10px;
+}
+
+.mark-online::before {
+  left: 0;
+  background: var(--accent);
+}
+
+.mark-online::after {
+  right: 0;
+  border: 2px solid var(--amber);
+}
+
+.mark-local::before {
+  inset: 4px 7px;
+  border-radius: 5px;
+  border: 2px solid var(--dim);
+}
+
+.mark-local::after {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  left: 11px;
+  top: 11px;
+  background: var(--accent);
+}
+
+.mark-ai::before {
+  width: 15px;
+  height: 15px;
+  left: 2px;
+  top: 10px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.mark-ai::after {
+  width: 13px;
+  height: 13px;
+  right: 2px;
+  top: 11px;
+  border-radius: 3px;
+  border: 2px solid var(--dim);
+}
+
+.back-link {
+  background: none;
+  border: none;
+  padding: 0 0 12px;
   font-size: 12.5px;
   color: var(--dim);
 }
 
-.mode.active {
-  background: #253650;
-  border-color: rgba(255, 255, 255, 0.15);
+.back-link:hover {
   color: var(--text);
+}
+
+.start-step .setup-picker,
+.start-step .seats-section,
+.start-step .field {
+  margin-bottom: 15px;
+}
+
+.start-step .field > input {
+  max-width: none;
+}
+
+.start-actions {
+  position: sticky;
+  bottom: 0;
+  margin: 0 -20px -22px;
+  padding: 12px 20px 18px;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+}
+
+.or-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0 10px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.or-line::before,
+.or-line::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+/* ---------------------------------------------------------- 等待畫面的邀請 */
+
+.lobby-label {
+  margin: 0;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.invite {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  background: rgba(56, 189, 248, 0.09);
+  border: 1px solid rgba(56, 189, 248, 0.26);
+}
+
+.invite-label {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.invite code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #bde9ff;
+  word-break: break-all;
+}
+
+.invite-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 10px 0 16px;
+}
+
+.invite-actions button {
+  padding: 9px;
+}
+
+.lobby-seats {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.lobby-seat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.lobby-seat .seat-name.waiting {
+  color: var(--dim);
+}
+
+.seat-tag {
+  font-size: 11.5px;
+  color: #7ee0b0;
+}
+
+/* ---------------------------------------------------------- 對局中的房間列 */
+
+.room-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 11px;
+  padding-bottom: 11px;
+  border-bottom: 1px solid var(--line);
+}
+
+.room-row-code {
+  flex: 1;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
   font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--accent);
+}
+
+.room-row button {
+  padding: 5px 9px;
+  font-size: 11.5px;
 }
 
 /* ---------------------------------------------------------- 連線 */
@@ -1058,26 +1346,10 @@ button.wide {
   margin-bottom: 9px;
 }
 
-/*
- * 線上房間住在「對局設定」卡片裡、緊接在模式切換下面，所以不自帶外框。
- * 它本來是獨立的一張卡、排在座位與按鈕之後，按下「線上對戰」之後
- * 要捲動才看得到「建立房間」——按了之後看不到要按什麼。
- */
-.net-section {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding-bottom: 13px;
-  border-bottom: 1px solid var(--line);
-}
-
-.net-section > .subhead {
-  margin-bottom: -2px;
-}
-
 .join-row {
   display: grid;
-  grid-template-columns: 1fr 68px;
+  /* 加入鍵在邀請連結進來時會變成「加入 ENAM」，固定 68px 會斷成兩行 */
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px;
 }
 
@@ -1151,5 +1423,10 @@ button.wide {
   .stage-hud,
   .draft-tray {
     max-width: none;
+  }
+
+  /* 開始畫面在窄螢幕跟著整頁捲，不要自己開一個內捲區 */
+  .start {
+    overflow: visible;
   }
 }

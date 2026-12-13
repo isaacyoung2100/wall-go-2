@@ -54,11 +54,30 @@ interface Elements {
   undo: HTMLButtonElement;
   influence: HTMLButtonElement;
   result: HTMLElement;
-  modeLocal: HTMLButtonElement;
-  modeOnline: HTMLButtonElement;
-  netCard: HTMLElement;
-  netIdle: HTMLElement;
-  netActive: HTMLElement;
+  gameLayout: HTMLElement;
+  startView: HTMLElement;
+  homeStep: HTMLElement;
+  setupStep: HTMLElement;
+  lobbyStep: HTMLElement;
+  pickOnline: HTMLButtonElement;
+  pickLocal: HTMLButtonElement;
+  pickAi: HTMLButtonElement;
+  backHome: HTMLButtonElement;
+  setupTitle: HTMLElement;
+  setupSub: HTMLElement;
+  seatsBlock: HTMLElement;
+  nameBlock: HTMLElement;
+  startGame: HTMLButtonElement;
+  joinBlock: HTMLElement;
+  orLine: HTMLElement;
+  inviteUrl: HTMLElement;
+  shareLink: HTMLButtonElement;
+  lobbySeats: HTMLElement;
+  gameRoom: HTMLElement;
+  gameRoomCode: HTMLElement;
+  gameCopyLink: HTMLButtonElement;
+  gameLeave: HTMLButtonElement;
+  backMenu: HTMLButtonElement;
   playerName: HTMLInputElement;
   createRoom: HTMLButtonElement;
   joinCode: HTMLInputElement;
@@ -69,6 +88,8 @@ interface Elements {
   netStatus: HTMLElement;
   netNotice: HTMLElement;
 }
+
+type Screen = 'home' | 'setup' | 'lobby' | 'game';
 
 interface ActiveAnim {
   move: Move;
@@ -105,7 +126,8 @@ export class Controller {
   private seatSignature = '';
   private guideSignature = '';
   private activeAnim: ActiveAnim | null = null;
-  private uiMode: 'local' | 'online' = 'local';
+  private screen: Screen = 'home';
+  private pendingMode: 'local' | 'ai' | 'online' = 'local';
 
   constructor(el: Elements) {
     this.el = el;
@@ -118,18 +140,93 @@ export class Controller {
       if (id === this.setupId && this.session.view().setupId === id) return;
       this.setupId = id;
       this.session.setSetup(id);
+      // setSetup 會把座位打回預設（0 號是人、其餘電腦），所以在設定頁改盤式之後
+      // 要把這個模式該有的座位再套一次，否則「同一台裝置」會莫名多出電腦對手。
+      if (this.screen === 'setup' && this.pendingMode !== 'online') this.applySeatDefaults();
     });
 
     this.wireEvents();
     this.el.playerName.value = loadPlayerName();
+    if (!navigator.share) {
+      this.el.shareLink.classList.add('hidden');
+      this.el.copyLink.classList.add('primary', 'wide');
+    }
 
+    this.useLocal();
     const invited = new URLSearchParams(location.search).get('room');
     if (invited) {
-      this.el.joinCode.value = normalizeRoomCode(invited);
-      this.useOnline({ kind: 'join', code: normalizeRoomCode(invited) });
+      const code = normalizeRoomCode(invited);
+      this.el.joinCode.value = code;
+      this.enterSetup('online', code);
     } else {
-      this.useLocal();
+      this.showScreen('home');
     }
+  }
+
+  // ------------------------------------------------------------ 畫面切換
+
+  private showScreen(next: Screen): void {
+    this.screen = next;
+    this.el.startView.classList.toggle('hidden', next === 'game');
+    this.el.gameLayout.classList.toggle('hidden', next !== 'game');
+    this.el.homeStep.classList.toggle('hidden', next !== 'home');
+    this.el.setupStep.classList.toggle('hidden', next !== 'setup');
+    this.el.lobbyStep.classList.toggle('hidden', next !== 'lobby');
+    if (next === 'game') this.resize();
+    this.refresh();
+  }
+
+  /** 從首頁的某張模式卡進到設定頁；帶 joinCode 就是朋友點邀請連結進來的 */
+  private enterSetup(mode: 'local' | 'ai' | 'online', joinCode = ''): void {
+    this.pendingMode = mode;
+    const online = mode === 'online';
+    const joining = online && joinCode.length >= 4;
+    this.el.setupTitle.textContent = joining
+      ? `加入房間 ${joinCode}`
+      : online
+        ? '和朋友線上對戰'
+        : mode === 'ai'
+          ? '自己跟電腦下'
+          : '同一台裝置';
+    this.el.setupSub.textContent = joining
+      ? '朋友邀你一起下，填個暱稱就能進去。'
+      : online
+        ? '先選規則，開好房間後把連結傳給朋友。'
+        : '先選規則，再決定每個位子坐的是人還是電腦。';
+    this.el.setupPicker.classList.toggle('hidden', joining);
+    this.el.seatsBlock.classList.toggle('hidden', online);
+    this.el.nameBlock.classList.toggle('hidden', !online);
+    this.el.startGame.classList.toggle('hidden', online);
+    this.el.createRoom.classList.toggle('hidden', !online || joining);
+    this.el.joinBlock.classList.toggle('hidden', !online);
+    this.el.orLine.classList.toggle('hidden', joining);
+    this.el.joinRoom.textContent = joining ? `加入 ${joinCode}` : '加入';
+    this.el.netNotice.classList.add('hidden');
+    if (online && !onlineAvailable()) {
+      this.showNotice(
+        '這個版本沒有設定連線方式，所以不能跟別的裝置連線對戰。' +
+          '同一台裝置的多人對戰與電腦對手都正常可用。',
+      );
+    }
+    if (!online) this.applySeatDefaults();
+    this.showScreen('setup');
+  }
+
+  /** 「同一台裝置」全部是人，「自己跟電腦下」只有第一個位子是人 */
+  private applySeatDefaults(): void {
+    const count = this.session.view().seats.length;
+    for (let i = 0; i < count; i++) {
+      if (this.pendingMode === 'ai') this.session.setSeat(i, i === 0 ? 'human' : 'ai', 'normal');
+      else this.session.setSeat(i, 'human');
+    }
+  }
+
+  private leaveRoom(): void {
+    history.replaceState(null, '', location.pathname);
+    this.el.netNotice.classList.add('hidden');
+    this.pendingMode = 'local';
+    this.useLocal();
+    this.showScreen('home');
   }
 
   // ------------------------------------------------------------ session 切換
@@ -150,16 +247,16 @@ export class Controller {
     this.adopt(new LocalSession(this.setupId));
   }
 
-  private useOnline(intent: { kind: 'create'; setupId: string } | { kind: 'join'; code: string }): void {
+  private useOnline(intent: { kind: 'create'; setupId: string } | { kind: 'join'; code: string }): boolean {
     const name = this.el.playerName.value.trim().slice(0, 12);
     savePlayerName(name);
-    this.uiMode = 'online';
     const session = createOnlineSession(name || '玩家', intent);
     if (!session) {
       this.showNotice('這個版本沒有設定連線方式，無法線上對戰');
-      return;
+      return false;
     }
     this.adopt(session);
+    return true;
   }
 
   private onSessionChange(): void {
@@ -207,36 +304,44 @@ export class Controller {
       this.refresh();
     });
 
-    this.el.modeLocal.addEventListener('click', () => {
-      this.uiMode = 'local';
-      this.el.netNotice.classList.add('hidden');
+    const backToLocal = (mode: 'local' | 'ai') => {
       if (this.session.view().mode === 'online') this.useLocal();
-      else this.refresh();
-    });
-    this.el.modeOnline.addEventListener('click', () => {
-      this.uiMode = 'online';
-      this.refresh();
+      this.enterSetup(mode);
+    };
+    this.el.pickLocal.addEventListener('click', () => backToLocal('local'));
+    this.el.pickAi.addEventListener('click', () => backToLocal('ai'));
+    this.el.pickOnline.addEventListener('click', () => this.enterSetup('online'));
+    this.el.backHome.addEventListener('click', () => this.showScreen('home'));
+    this.el.backMenu.addEventListener('click', () => {
+      if (this.session.view().mode === 'online') this.leaveRoom();
+      else this.showScreen('home');
     });
 
-    this.el.createRoom.addEventListener('click', () => this.useOnline({ kind: 'create', setupId: this.setupId }));
+    this.el.startGame.addEventListener('click', () => {
+      if (this.session.view().mode === 'online') this.useLocal();
+      this.session.reset();
+      this.showScreen('game');
+    });
+
+    this.el.createRoom.addEventListener('click', () => {
+      if (this.useOnline({ kind: 'create', setupId: this.setupId })) this.showScreen('lobby');
+    });
     this.el.joinRoom.addEventListener('click', () => {
       const code = normalizeRoomCode(this.el.joinCode.value);
       if (code.length < 4) {
         this.showNotice('請輸入 4 碼房號');
         return;
       }
-      this.useOnline({ kind: 'join', code });
+      if (this.useOnline({ kind: 'join', code })) this.showScreen('lobby');
     });
     this.el.joinCode.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') this.el.joinRoom.click();
     });
-    this.el.leaveRoom.addEventListener('click', () => {
-      history.replaceState(null, '', location.pathname);
-      this.uiMode = 'local';
-      this.el.netNotice.classList.add('hidden');
-      this.useLocal();
-    });
-    this.el.copyLink.addEventListener('click', () => this.copyInvite());
+    this.el.leaveRoom.addEventListener('click', () => this.leaveRoom());
+    this.el.gameLeave.addEventListener('click', () => this.leaveRoom());
+    this.el.copyLink.addEventListener('click', () => this.copyInvite(this.el.copyLink));
+    this.el.gameCopyLink.addEventListener('click', () => this.copyInvite(this.el.gameCopyLink));
+    this.el.shareLink.addEventListener('click', () => this.shareInvite());
 
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
@@ -250,16 +355,40 @@ export class Controller {
     window.addEventListener('resize', () => this.resize());
   }
 
-  private async copyInvite(): Promise<void> {
+  private inviteLink(code: string): string {
+    return `${location.origin}${location.pathname}?room=${code}`;
+  }
+
+  private async copyInvite(btn: HTMLButtonElement): Promise<void> {
     const code = this.session.view().roomCode;
     if (!code) return;
-    const link = `${location.origin}${location.pathname}?room=${code}`;
+    const link = this.inviteLink(code);
+    const label = btn.textContent ?? '複製連結';
     try {
       await navigator.clipboard.writeText(link);
-      this.el.copyLink.textContent = '已複製！';
-      window.setTimeout(() => (this.el.copyLink.textContent = '複製邀請連結'), 1600);
+      btn.textContent = '已複製！';
+      window.setTimeout(() => (btn.textContent = label), 1600);
     } catch {
       this.showNotice(link);
+    }
+  }
+
+  /** 手機上走系統分享面板，直接丟進 LINE 或訊息；桌機沒有這個 API 就退回複製 */
+  private async shareInvite(): Promise<void> {
+    const code = this.session.view().roomCode;
+    if (!code) return;
+    if (!navigator.share) {
+      await this.copyInvite(this.el.shareLink);
+      return;
+    }
+    try {
+      await navigator.share({
+        title: '圍牆棋 Wall Go II',
+        text: `來下一盤圍牆棋，房號 ${code}`,
+        url: this.inviteLink(code),
+      });
+    } catch {
+      // 使用者按取消也會走到這裡，不必提示什麼
     }
   }
 
@@ -271,6 +400,7 @@ export class Controller {
   // ------------------------------------------------------------ 版面
 
   private resize(): void {
+    if (this.screen !== 'game') return;
     const view = this.session?.view();
     const size = view?.game.config.size ?? 7;
     // .board-wrap 在寬版面是 flex 的一格，高度由版面分配、不隨畫布改變，
@@ -511,6 +641,15 @@ export class Controller {
 
   private refresh(): void {
     const view = this.session.view();
+    if (this.screen === 'lobby' && view.roomCode) {
+      // 線上房沒有「房主按開始」這一步——規則與資料格式都不需要為它改動。
+      // 人到齊（沒有空位了）或是已經有人下過棋，就自動把棋盤拉出來。
+      const filled = view.seats.every((seat) => seat.kind !== 'open');
+      if (filled || view.game.turn > 0) {
+        this.showScreen('game');
+        return;
+      }
+    }
     this.seenTurn = view.game.turn;
     this.seenMode = view.mode;
     this.syncDraftHighlight(view);
@@ -600,12 +739,6 @@ export class Controller {
     }
   }
 
-  private refreshModeButtons(): void {
-    this.el.modeLocal.classList.toggle('active', this.uiMode === 'local');
-    this.el.modeOnline.classList.toggle('active', this.uiMode === 'online');
-    this.el.netCard.classList.toggle('hidden', this.uiMode === 'local');
-  }
-
   private updateHud(view: SessionView): void {
     const game = view.game;
     const breakdown = score(game);
@@ -614,7 +747,6 @@ export class Controller {
 
     this.el.app.style.setProperty('--turn-color', game.finished ? '#94a3b8' : activeTheme.base);
 
-    this.refreshModeButtons();
     this.renderPieceGuide(view.setupId);
     this.renderDraftTray(view);
     this.renderStepFlow(view);
@@ -831,14 +963,8 @@ export class Controller {
   }
 
   private hintFor(view: SessionView, kind: string | undefined): string {
-    if (this.uiMode === 'online' && !onlineAvailable()) {
-      return '這個版本沒有啟用線上對戰 —— 改用「同一台裝置」就能一起玩';
-    }
-    if (this.uiMode === 'online' && view.mode === 'local') {
-      return '尚未連線 —— 在右邊建立房間或輸入房號加入；棋盤仍可先自己練習';
-    }
     if (view.mode === 'online' && view.roomCode && view.seats.some((s) => s.kind === 'open')) {
-      return '把房號或邀請連結傳給朋友，人到齊就開始';
+      return '有人離開了 —— 把邀請連結再傳一次，或把空位改成電腦';
     }
     if (kind === 'ai') return '電腦思考中…';
     if (kind === 'remote') return '等待對手出手…';
@@ -1059,26 +1185,60 @@ export class Controller {
   }
 
   private renderNet(view: SessionView): void {
-    if (this.uiMode !== 'online') {
-      this.el.netNotice.classList.add('hidden');
-      return;
+    const code = view.roomCode;
+    this.el.gameRoom.classList.toggle('hidden', !code || this.screen !== 'game');
+    if (code) {
+      this.el.roomCode.textContent = code;
+      this.el.gameRoomCode.textContent = `房間 ${code}`;
+      this.el.inviteUrl.textContent = this.inviteLink(code);
     }
-    if (!onlineAvailable()) {
-      this.el.netIdle.classList.add('hidden');
-      this.el.netActive.classList.add('hidden');
-      this.showNotice(
-        '這個版本沒有設定連線方式，所以不能跟別的裝置連線對戰。' +
-          '同一台裝置的多人對戰與電腦對手都正常可用。',
-      );
-      return;
-    }
-    const inRoom = view.roomCode !== null;
-    this.el.netIdle.classList.toggle('hidden', inRoom);
-    this.el.netActive.classList.toggle('hidden', !inRoom);
-    this.el.roomCode.textContent = view.roomCode ?? '';
     this.el.netStatus.textContent = view.netStatus ?? '';
     if (view.notice) this.showNotice(view.notice);
-    else this.el.netNotice.classList.add('hidden');
+    if (this.screen === 'lobby') this.renderLobbySeats(view);
+  }
+
+  /** 等待畫面的座位名單：誰到了、誰還沒，空位可以由房主補成電腦 */
+  private renderLobbySeats(view: SessionView): void {
+    this.el.lobbySeats.replaceChildren();
+    view.seats.forEach((seat, index) => {
+      const row = document.createElement('div');
+      row.className = 'lobby-seat';
+
+      const id = document.createElement('div');
+      id.className = 'seat-id';
+      const name = document.createElement('span');
+      name.className = 'seat-name';
+      const occupied = seat.kind === 'human' || seat.kind === 'remote';
+      if (occupied) name.textContent = seat.mine ? `${seat.label}（你）` : seat.label;
+      else if (seat.kind === 'ai') name.textContent = seat.label;
+      else {
+        name.textContent = '等待玩家加入…';
+        name.classList.add('waiting');
+      }
+      id.append(this.dot(themeOf(index).base), name);
+      row.append(id);
+
+      if (occupied) {
+        const tag = document.createElement('span');
+        tag.className = 'seat-tag';
+        tag.textContent = '已就位';
+        row.append(tag);
+      } else {
+        row.append(
+          this.segmented(
+            [
+              { value: 'open', label: '等人' },
+              { value: 'ai', label: '電腦' },
+            ],
+            seat.kind === 'ai' ? 'ai' : 'open',
+            !view.canConfigure,
+            (v) => this.session.setSeat(index, v as 'open' | 'ai'),
+          ),
+        );
+      }
+
+      this.el.lobbySeats.append(row);
+    });
   }
 
   private renderResult(view: SessionView, scores: number[], neutral: number): void {
@@ -1145,11 +1305,30 @@ export function mount(): Controller {
     undo: pick<HTMLButtonElement>('undo'),
     influence: pick<HTMLButtonElement>('influence'),
     result: pick('result'),
-    modeLocal: pick<HTMLButtonElement>('modeLocal'),
-    modeOnline: pick<HTMLButtonElement>('modeOnline'),
-    netCard: pick('netCard'),
-    netIdle: pick('netIdle'),
-    netActive: pick('netActive'),
+    gameLayout: pick('gameLayout'),
+    startView: pick('startView'),
+    homeStep: pick('homeStep'),
+    setupStep: pick('setupStep'),
+    lobbyStep: pick('lobbyStep'),
+    pickOnline: pick<HTMLButtonElement>('pickOnline'),
+    pickLocal: pick<HTMLButtonElement>('pickLocal'),
+    pickAi: pick<HTMLButtonElement>('pickAi'),
+    backHome: pick<HTMLButtonElement>('backHome'),
+    setupTitle: pick('setupTitle'),
+    setupSub: pick('setupSub'),
+    seatsBlock: pick('seatsBlock'),
+    nameBlock: pick('nameBlock'),
+    startGame: pick<HTMLButtonElement>('startGame'),
+    joinBlock: pick('joinBlock'),
+    orLine: pick('orLine'),
+    inviteUrl: pick('inviteUrl'),
+    shareLink: pick<HTMLButtonElement>('shareLink'),
+    lobbySeats: pick('lobbySeats'),
+    gameRoom: pick('gameRoom'),
+    gameRoomCode: pick('gameRoomCode'),
+    gameCopyLink: pick<HTMLButtonElement>('gameCopyLink'),
+    gameLeave: pick<HTMLButtonElement>('gameLeave'),
+    backMenu: pick<HTMLButtonElement>('backMenu'),
     playerName: pick<HTMLInputElement>('playerName'),
     createRoom: pick<HTMLButtonElement>('createRoom'),
     joinCode: pick<HTMLInputElement>('joinCode'),

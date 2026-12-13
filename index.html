@@ -34,7 +34,93 @@
         </div>
       </header>
 
-      <main class="layout">
+      <div class="start" id="startView">
+        <div class="start-step" id="homeStep">
+          <p class="start-lead">選一種玩法</p>
+
+          <button type="button" class="mode-card featured" id="pickOnline">
+            <span class="mode-mark mark-online" aria-hidden="true"></span>
+            <span class="mode-text">
+              <b>和朋友線上對戰</b>
+              <small>開一間房，把連結傳給他，各自用自己的裝置下</small>
+            </span>
+          </button>
+
+          <button type="button" class="mode-card" id="pickLocal">
+            <span class="mode-mark mark-local" aria-hidden="true"></span>
+            <span class="mode-text">
+              <b>同一台裝置</b>
+              <small>兩到四個人輪流用這台手機或電腦</small>
+            </span>
+          </button>
+
+          <button type="button" class="mode-card" id="pickAi">
+            <span class="mode-mark mark-ai" aria-hidden="true"></span>
+            <span class="mode-text">
+              <b>自己跟電腦下</b>
+              <small>簡單、普通、困難三種對手</small>
+            </span>
+          </button>
+
+          <p class="start-foot">選好玩法與規則才會進棋盤。</p>
+        </div>
+
+        <div class="start-step hidden" id="setupStep">
+          <button type="button" class="back-link" id="backHome">← 換一種玩法</button>
+          <h2 class="start-title" id="setupTitle"></h2>
+          <p class="start-sub" id="setupSub"></p>
+
+          <label class="field hidden" id="nameBlock">
+            <span>你的暱稱</span>
+            <input id="playerName" maxlength="12" placeholder="玩家" autocomplete="nickname" />
+          </label>
+
+          <div class="setup-picker" id="setupPicker"></div>
+
+          <div class="seats-section" id="seatsBlock">
+            <div class="subhead">座位</div>
+            <div class="seats" id="seats"></div>
+          </div>
+
+          <div class="start-actions">
+            <button type="button" id="startGame" class="primary wide">開始對局</button>
+            <button type="button" id="createRoom" class="primary wide hidden">建立房間</button>
+            <div class="join-block hidden" id="joinBlock">
+              <div class="or-line" id="orLine"><span>或加入朋友的房間</span></div>
+              <div class="join-row">
+                <input id="joinCode" maxlength="8" placeholder="輸入房號" autocomplete="off" spellcheck="false" />
+                <button type="button" id="joinRoom">加入</button>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <div class="start-step hidden" id="lobbyStep">
+          <p class="lobby-label">房號</p>
+          <div class="room-code"><span id="roomCode"></span></div>
+
+          <div class="invite">
+            <span class="invite-label">邀請連結</span>
+            <code id="inviteUrl"></code>
+          </div>
+          <div class="invite-actions">
+            <button type="button" id="shareLink" class="primary">分享給朋友</button>
+            <button type="button" id="copyLink">複製連結</button>
+          </div>
+
+          <div class="seats-section">
+            <div class="subhead">座位</div>
+            <div class="lobby-seats" id="lobbySeats"></div>
+          </div>
+
+          <p class="net-status" id="netStatus"></p>
+          <button type="button" id="leaveRoom">離開房間</button>
+        </div>
+
+        <p class="notice hidden" id="netNotice"></p>
+      </div>
+      <main class="layout" id="gameLayout">
         <section class="board-stage">
           <div class="stage-hud" id="turnBanner">
             <div class="turn-main">
@@ -67,47 +153,20 @@
 
           <div class="card card-secondary">
             <div class="card-head">
-              <h2>對局設定</h2>
-            </div>
-            <div class="modes">
-              <button type="button" id="modeLocal" class="mode active">同一台裝置</button>
-              <button type="button" id="modeOnline" class="mode">線上對戰</button>
+              <h2>對局</h2>
             </div>
 
-            <div class="net-section hidden" id="netCard">
-              <div class="subhead">線上房間</div>
-              <div id="netIdle">
-              <label class="field">
-                <span>暱稱</span>
-                <input id="playerName" maxlength="12" placeholder="玩家" autocomplete="nickname" />
-              </label>
-              <button type="button" id="createRoom" class="primary wide">建立房間</button>
-              <div class="join-row">
-                <input id="joinCode" maxlength="8" placeholder="輸入房號" autocomplete="off" spellcheck="false" />
-                <button type="button" id="joinRoom">加入</button>
-              </div>
-              <p class="small">建立房間後把房號或邀請連結傳給朋友，各自用自己的裝置開同一個網址就能一起下。</p>
-            </div>
-            <div id="netActive" class="hidden">
-              <div class="room-code"><span id="roomCode"></span></div>
-              <button type="button" id="copyLink" class="wide">複製邀請連結</button>
-              <p class="net-status" id="netStatus"></p>
-              <button type="button" id="leaveRoom">離開房間</button>
-            </div>
-              <p class="notice hidden" id="netNotice"></p>
-            </div>
-
-            <div class="setup-picker" id="setupPicker"></div>
-
-            <div class="seats-section">
-              <div class="subhead">座位</div>
-              <div class="seats" id="seats"></div>
+            <div class="room-row hidden" id="gameRoom">
+              <span class="room-row-code" id="gameRoomCode"></span>
+              <button type="button" id="gameCopyLink">複製連結</button>
+              <button type="button" id="gameLeave">離開房間</button>
             </div>
 
             <div class="buttons">
               <button type="button" id="newGame" class="primary">重新開局</button>
               <button type="button" id="undo">悔棋</button>
               <button type="button" id="influence">勢力範圍</button>
+              <button type="button" id="backMenu">回選單</button>
             </div>
           </div>
 

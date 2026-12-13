@@ -7,3 +7,7 @@ firebase-debug.log
 firestore-debug.log
 *-debug.log
 .firebase/
+
+# 本機測試用的 Firebase 設定（值是公開識別碼，但沒必要進版控）
+.env.local
+.env.*.local
