@@ -254,7 +254,15 @@ export class CloudSession extends BaseSession {
       roomCode: this.code,
       netStatus: this.status,
       notice: this.notice,
+      emote: this.room?.emote ?? null,
     };
+  }
+
+  sendEmote(emoteId: string): void {
+    if (!this.code || this.mySeat < 0) return;
+    void this.store
+      .updateRoom(this.code, { emote: { id: emoteId, by: this.mySeat, at: Date.now() } })
+      .catch(() => {});
   }
 
   submit(move: Move): void {

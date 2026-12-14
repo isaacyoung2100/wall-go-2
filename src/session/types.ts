@@ -27,6 +27,8 @@ export interface SessionView {
   /** 連線狀態的一句話說明，本機模式為 null */
   netStatus: string | null;
   notice: string | null;
+  /** 線上對戰收到的最新表情貼圖事件 */
+  emote?: { id: string; by: number; at: number } | null;
 }
 
 export interface Session {
@@ -36,6 +38,7 @@ export interface Session {
   reset(): void;
   setSetup(id: string): void;
   setSeat(index: number, kind: 'human' | 'ai' | 'open', difficulty?: Difficulty): void;
+  sendEmote?(emoteId: string): void;
   onChange(cb: () => void): void;
   dispose(): void;
 }

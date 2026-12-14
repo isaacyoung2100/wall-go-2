@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="zh-Hant" data-theme="sakura">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
@@ -22,23 +22,48 @@
             <p>移動一步 · 蓋一道牆 · 圈地決勝</p>
           </div>
         </div>
-        <div class="piece-guide" id="pieceGuide">
-          <div class="guide-pill">
-            <span class="token-icon square"></span>
-            <span><b>方形</b> 直走 1–2 格</span>
+        <div class="topbar-right">
+          <div class="piece-guide" id="pieceGuide">
+            <div class="guide-pill">
+              <span class="token-icon square"></span>
+              <span><b>方形</b> 直走 1–2 格</span>
+            </div>
+            <div class="guide-pill">
+              <span class="token-icon circle"></span>
+              <span><b>圓形</b> 走 1 格可轉 90°</span>
+            </div>
           </div>
-          <div class="guide-pill">
-            <span class="token-icon circle"></span>
-            <span><b>圓形</b> 走 1 格可轉 90°</span>
+          <div class="top-tools">
+            <button type="button" id="openCustomize" class="tool-btn" title="切換棋盤主題、棋子造型與頭像">🎨 造型</button>
+            <button type="button" id="toggleMute" class="tool-btn icon-only" title="切換音效" aria-pressed="false">🔊</button>
           </div>
         </div>
       </header>
 
       <div class="start" id="startView">
         <div class="start-step" id="homeStep">
+          <div class="profile-bar" id="profileBar">
+            <div class="profile-info">
+              <span class="profile-avatar" id="profileAvatar">👑</span>
+              <div class="profile-meta">
+                <b id="profileName">玩家</b>
+                <small id="profileTheme">和風櫻木 · 皇冠金框</small>
+              </div>
+            </div>
+            <button type="button" id="profileCustomize" class="profile-edit">換造型</button>
+          </div>
+
           <p class="start-lead">選一種玩法</p>
 
-          <button type="button" class="mode-card featured" id="pickOnline">
+          <button type="button" class="mode-card featured" id="pickMatch">
+            <span class="mode-mark mark-match" aria-hidden="true"></span>
+            <span class="mode-text">
+              <b>快速配對（隨機對戰）</b>
+              <small>自動配對線上對手，排隊中可先跟電腦練習</small>
+            </span>
+          </button>
+
+          <button type="button" class="mode-card" id="pickOnline">
             <span class="mode-mark mark-online" aria-hidden="true"></span>
             <span class="mode-text">
               <b>和朋友線上對戰</b>
@@ -85,6 +110,7 @@
 
           <div class="start-actions">
             <button type="button" id="startGame" class="primary wide">開始對局</button>
+            <button type="button" id="startMatch" class="primary wide hidden">開始配對並先跟電腦對練</button>
             <button type="button" id="createRoom" class="primary wide hidden">建立房間</button>
             <div class="join-block hidden" id="joinBlock">
               <div class="or-line" id="orLine"><span>或加入朋友的房間</span></div>
@@ -123,6 +149,19 @@
       </div>
       <main class="layout" id="gameLayout">
         <section class="board-stage">
+          <div class="match-bar hidden" id="matchBar">
+            <div class="match-info">
+              <span class="match-dot" aria-hidden="true"></span>
+              <span class="match-text" id="matchText">配對中…</span>
+              <span class="match-elapsed" id="matchElapsed">00:00</span>
+            </div>
+            <div class="match-actions">
+              <button type="button" id="matchNotify" class="match-btn hidden">開啟通知</button>
+              <button type="button" id="matchEnter" class="match-btn primary hidden">立即進入</button>
+              <button type="button" id="matchCancel" class="match-btn">取消配對</button>
+            </div>
+          </div>
+
           <div class="stage-hud" id="turnBanner">
             <div class="turn-main">
               <div class="status" id="status"></div>
@@ -132,11 +171,16 @@
               <div class="step-Flow" id="stepFlow"></div>
               <div class="draft-tray hidden" id="draftTray"></div>
               <button type="button" id="breakWall" class="break-btn hidden" aria-pressed="false"></button>
+              <div class="emote-dock">
+                <button type="button" id="emoteToggle" class="emote-toggle" title="發送表情貼圖">💬 表情</button>
+                <div class="emote-picker hidden" id="emotePicker"></div>
+              </div>
             </div>
           </div>
 
           <div class="board-wrap" id="boardWrap">
             <canvas id="board"></canvas>
+            <div class="emote-stage" id="emoteStage" aria-live="polite"></div>
             <div class="result hidden" id="result"></div>
           </div>
         </section>
@@ -179,6 +223,28 @@
           </details>
         </aside>
       </main>
+
+      <div class="modal hidden" id="customizeModal" role="dialog" aria-modal="true" aria-labelledby="customizeTitle">
+        <div class="modal-backdrop" id="customizeBackdrop"></div>
+        <div class="modal-card">
+          <div class="modal-head">
+            <h2 id="customizeTitle">🎨 自訂外觀</h2>
+            <button type="button" id="closeCustomize" class="modal-close" aria-label="關閉">✕</button>
+          </div>
+          <div class="modal-section">
+            <div class="subhead">棋盤主題</div>
+            <div class="theme-grid" id="themeGrid"></div>
+          </div>
+          <div class="modal-section">
+            <div class="subhead">棋子造型</div>
+            <div class="skin-grid" id="skinGrid"></div>
+          </div>
+          <div class="modal-section">
+            <div class="subhead">玩家頭像</div>
+            <div class="avatar-grid" id="avatarGrid"></div>
+          </div>
+        </div>
+      </div>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

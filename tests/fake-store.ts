@@ -59,6 +59,9 @@ export class FakeStore implements RoomStore {
     const open = room.seats.findIndex((s) => s.kind === 'open');
     if (open < 0) return -1;
     room.seats[open] = { kind: 'human', owner: clientId, name, difficulty: null };
+    if (room.queue && room.seats.every((s) => s.kind !== 'open')) {
+      room.queue = '';
+    }
     this.notifyRoom(code);
     return open;
   }
@@ -95,6 +98,14 @@ export class FakeStore implements RoomStore {
 
   /** 測試可以觀察哪些房間被刪過 */
   deleted: string[] = [];
+
+  async findQueuedRooms(setupId: string): Promise<Array<{ code: string; room: RoomDoc }>> {
+    const out: Array<{ code: string; room: RoomDoc }> = [];
+    for (const [code, room] of this.rooms) {
+      if (room.queue === setupId) out.push({ code, room: structuredClone(room) });
+    }
+    return out;
+  }
 
   async deleteRoom(code: string): Promise<void> {
     this.deleted.push(code);

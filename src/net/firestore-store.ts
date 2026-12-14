@@ -234,11 +234,16 @@ export class FirestoreStore implements RoomStore {
         return;
       }
       seats[open] = { kind: 'human', owner: clientId, name, difficulty: null };
-      tx.update(ref, {
+      const patch: Record<string, unknown> = {
         seats,
         updatedAt: this.fs.serverTimestamp(),
         expiresAt: daysFromNow(ROOM_IDLE_DAYS),
-      });
+      };
+      // 最後一個空位也被搶走後立刻退出公開佇列，避免其他人白查一次
+      if (snap.data().queue && seats.every((s) => s.kind !== 'open')) {
+        patch.queue = '';
+      }
+      tx.update(ref, patch);
       seat = open;
     });
     return seat;
@@ -284,6 +289,18 @@ export class FirestoreStore implements RoomStore {
       updatedAt: this.fs.serverTimestamp(),
       expiresAt: daysFromNow(ROOM_IDLE_DAYS),
     });
+  }
+
+  async findQueuedRooms(setupId: string): Promise<Array<{ code: string; room: RoomDoc }>> {
+    await this.ready();
+    // 單一欄位等值查詢不需要額外建立複合索引
+    const q = this.fs.query(
+      this.fs.collection(this.db, 'rooms'),
+      this.fs.where('queue', '==', setupId),
+      this.fs.limit(10),
+    );
+    const snap = await this.fs.getDocs(q);
+    return snap.docs.map((d: Any) => ({ code: d.id as string, room: d.data() as RoomDoc }));
   }
 
   async deleteRoom(code: string): Promise<void> {

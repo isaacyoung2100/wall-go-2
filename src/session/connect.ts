@@ -24,14 +24,40 @@ export type Transport = 'cloud' | 'ws' | 'demo' | 'none';
 let cachedStore: RoomStore | null = null;
 
 export function transport(): Transport {
+  if (import.meta.env?.VITE_WALLGO_DEMO === '1') return 'demo';
   if (firebaseConfigFromEnv()) return 'cloud';
   if (wsEndpoint()) return 'ws';
-  if (import.meta.env?.VITE_WALLGO_DEMO === '1') return 'demo';
   return 'none';
 }
 
 export function onlineAvailable(): boolean {
   return transport() !== 'none';
+}
+
+/** 快速配對只走「共有資料庫」的架構（Firestore 或試玩 localStorage），WS 版暫不支援 */
+export function matchmakingAvailable(): boolean {
+  const t = transport();
+  return t === 'cloud' || t === 'demo';
+}
+
+/**
+ * 取得共用的 RoomStore 實例。
+ * 讓 Matchmaker 與隨後的 CloudSession 共用同一個 Firebase 匿名 uid，
+ * 配對進去的座位才會立刻被 CloudSession 認成「自己」。
+ */
+export function getRoomStore(): RoomStore | null {
+  const kind = transport();
+  if (kind === 'cloud') {
+    const config = firebaseConfigFromEnv();
+    if (!config) return null;
+    cachedStore ??= new FirestoreStore(config);
+    return cachedStore;
+  }
+  if (kind === 'demo') {
+    cachedStore ??= new DemoStore();
+    return cachedStore;
+  }
+  return null;
 }
 
 /** 連線方式的一句話說明，給介面顯示用 */
@@ -51,18 +77,10 @@ export function transportLabel(): string {
 export function createOnlineSession(name: string, intent: OnlineIntent): Session | null {
   const clientId = loadClientId();
   const kind = transport();
-  if (kind === 'cloud') {
-    const config = firebaseConfigFromEnv();
-    if (!config) return null;
-    cachedStore ??= new FirestoreStore(config);
-    return new CloudSession({ store: cachedStore, clientId, name, intent });
-  }
   if (kind === 'ws') {
     return new OnlineSession({ clientId, name, intent });
   }
-  if (kind === 'demo') {
-    cachedStore ??= new DemoStore();
-    return new CloudSession({ store: cachedStore, clientId, name, intent });
-  }
-  return null;
+  const store = getRoomStore();
+  if (!store) return null;
+  return new CloudSession({ store, clientId, name, intent });
 }

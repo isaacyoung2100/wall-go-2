@@ -56,11 +56,25 @@ service cloud.firestore {
     }
 
     function validShape(data) {
-      return data.keys().hasOnly(['setupId', 'hostId', 'seats', 'moveCount', 'createdAt', 'updatedAt', 'expiresAt'])
+      return data.keys().hasOnly(['setupId', 'hostId', 'seats', 'moveCount', 'createdAt', 'updatedAt', 'expiresAt', 'queue', 'heartbeat', 'emote'])
         && data.setupId is string && data.setupId.size() < 16
         && data.hostId is string && data.hostId.size() < 128
         && data.moveCount is int && data.moveCount >= 0
-        && validSeats(data.seats);
+        && validSeats(data.seats)
+        && (!('queue' in data) || (data.queue is string && data.queue.size() < 16))
+        && (!('heartbeat' in data) || (data.heartbeat is int && data.heartbeat >= 0))
+        && (!('emote' in data)
+            || (data.emote is map
+                && data.emote.keys().hasAll(['id', 'by', 'at'])
+                && data.emote.keys().hasOnly(['id', 'by', 'at'])
+                && data.emote.id is string
+                && data.emote.id.size() > 0
+                && data.emote.id.size() < 16
+                && data.emote.by is int
+                && data.emote.by >= 0
+                && data.emote.by < 4
+                && data.emote.at is int
+                && data.emote.at >= 0));
     }
 
     match /rooms/{code} {

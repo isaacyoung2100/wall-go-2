@@ -89,7 +89,11 @@ export class DemoStore implements RoomStore {
     if (open < 0) return -1;
     const seats: SeatDoc[] = room.seats.map((s) => ({ ...s }));
     seats[open] = { kind: 'human', owner: clientId, name, difficulty: null };
-    this.write(`room.${code}`, { ...room, seats });
+    const nextRoom: RoomDoc = { ...room, seats };
+    if (nextRoom.queue && seats.every((s) => s.kind !== 'open')) {
+      nextRoom.queue = '';
+    }
+    this.write(`room.${code}`, nextRoom);
     return open;
   }
 
@@ -108,6 +112,19 @@ export class DemoStore implements RoomStore {
     const room = this.read<RoomDoc>(`room.${code}`);
     if (!room) return;
     this.write(`room.${code}`, { ...room, ...patch });
+  }
+
+  async findQueuedRooms(setupId: string): Promise<Array<{ code: string; room: RoomDoc }>> {
+    const out: Array<{ code: string; room: RoomDoc }> = [];
+    const prefix = `${PREFIX}room.`;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k || !k.startsWith(prefix)) continue;
+      const code = k.slice(prefix.length);
+      const room = this.read<RoomDoc>(`room.${code}`);
+      if (room && room.queue === setupId) out.push({ code, room });
+    }
+    return out;
   }
 
   async deleteRoom(code: string): Promise<void> {

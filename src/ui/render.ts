@@ -1,7 +1,9 @@
 import type { Cell, GameState, Move, WallId } from '../engine/types';
-import { CLASSIC, NO_WALL, SQUARE, geometry } from '../engine/board';
+import { CIRCLE, CLASSIC, NO_WALL, SQUARE, geometry } from '../engine/board';
 import { hasBreak } from '../engine/game';
 import { COLORS, themeOf } from './theme';
+import { boardPaletteOf } from './customize';
+import type { BoardPalette, SkinId, ThemeId } from './customize';
 import type { BoardLayout, Rect } from './layout';
 import { cellCenter, cellRect, wallRect } from './layout';
 
@@ -12,6 +14,27 @@ export interface MoveAnimation {
   placed: boolean;
 }
 
+export interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  shape?: 'square' | 'circle';
+}
+
+export interface ScorePopup {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
 export const MOVE_ANIM_DURATION_MS = 520;
 
 const COLS = 'ABCDEFGHJKLM';
@@ -19,6 +42,8 @@ const COLS = 'ABCDEFGHJKLM';
 export interface BoardView {
   game: GameState;
   layout: BoardLayout;
+  themeId: ThemeId;
+  skinId: SkinId;
   selected: Cell | null;
   pendingTo: Cell | null;
   pendingBreak: WallId | null;
@@ -33,6 +58,8 @@ export interface BoardView {
   showInfluence: boolean;
   lastMove: Move | null;
   moveAnim: MoveAnimation | null;
+  particles: Particle[];
+  popups: ScorePopup[];
   /** 每格所屬區域的 id */
   compOf: Int32Array;
   /** 每個區域內出現的擁有者 */
@@ -50,37 +77,40 @@ function path(ctx: CanvasRenderingContext2D, rect: Rect, radius: number): void {
 export function draw(ctx: CanvasRenderingContext2D, view: BoardView): void {
   const { layout: l, game } = view;
   const geo = geometry(l.size);
+  const pal = boardPaletteOf(view.themeId);
 
   ctx.clearRect(0, 0, l.extent, l.extent);
-  drawBoardFrame(ctx, l);
-  drawCells(ctx, view, geo.cellCount);
-  drawPegs(ctx, l);
-  drawReachable(ctx, view);
+  drawBoardFrame(ctx, l, pal);
+  drawCells(ctx, view, geo.cellCount, pal);
+  drawPegs(ctx, l, pal);
+  drawReachable(ctx, view, pal);
   drawLastMove(ctx, view);
-  drawWalls(ctx, view, geo.wallCount);
+  drawWalls(ctx, view, geo.wallCount, pal);
   drawBreakWallChoices(ctx, view);
   drawWallChoices(ctx, view);
   drawMoveEffects(ctx, view);
   drawPawns(ctx, view, geo.cellCount);
   drawHoverGhost(ctx, view);
+  drawParticles(ctx, view.particles);
+  drawPopups(ctx, view.popups);
 
   if (game.finished) drawFinishedVeil(ctx, l);
 }
 
 /** 棋盤底座、內凹槽與座標刻字（A–G / 1–7） */
-function drawBoardFrame(ctx: CanvasRenderingContext2D, l: BoardLayout): void {
+function drawBoardFrame(ctx: CanvasRenderingContext2D, l: BoardLayout, pal: BoardPalette): void {
   const outerR = Math.round(l.extent / 26);
   const bgGrad = ctx.createLinearGradient(0, 0, 0, l.extent);
-  bgGrad.addColorStop(0, COLORS.boardBgTop);
-  bgGrad.addColorStop(1, COLORS.boardBgBottom);
+  bgGrad.addColorStop(0, pal.boardBgTop);
+  bgGrad.addColorStop(1, pal.boardBgBottom);
   path(ctx, { x: 0, y: 0, w: l.extent, h: l.extent }, outerR);
   ctx.fillStyle = bgGrad;
   ctx.fill();
 
   // 外框高光細邊
   path(ctx, { x: 0.75, y: 0.75, w: l.extent - 1.5, h: l.extent - 1.5 }, outerR);
-  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = pal.boardBorder;
+  ctx.lineWidth = 1.6;
   ctx.stroke();
 
   // 內凹棋盤槽（讓牆溝看起來有立體凹槽深度）
@@ -94,10 +124,10 @@ function drawBoardFrame(ctx: CanvasRenderingContext2D, l: BoardLayout): void {
   };
   const wellR = Math.max(6, Math.round(l.cell / 6));
   path(ctx, well, wellR);
-  ctx.fillStyle = COLORS.boardWell;
+  ctx.fillStyle = pal.boardWell;
   ctx.fill();
   path(ctx, well, wellR);
-  ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+  ctx.strokeStyle = pal.cellBorder;
   ctx.lineWidth = 1;
   ctx.stroke();
 
@@ -106,7 +136,7 @@ function drawBoardFrame(ctx: CanvasRenderingContext2D, l: BoardLayout): void {
     const fontSize = Math.max(9, Math.min(12, Math.round(l.pad * 0.42)));
     ctx.save();
     ctx.font = `600 ${fontSize}px "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace`;
-    ctx.fillStyle = COLORS.coordText;
+    ctx.fillStyle = pal.coordText;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     const topY = (l.pad - wellPad) / 2 + 1;
@@ -121,9 +151,9 @@ function drawBoardFrame(ctx: CanvasRenderingContext2D, l: BoardLayout): void {
 }
 
 /** 格線交點的牆柱定位點，讓實體桌遊的「牆槽」結構一目了然 */
-function drawPegs(ctx: CanvasRenderingContext2D, l: BoardLayout): void {
+function drawPegs(ctx: CanvasRenderingContext2D, l: BoardLayout, pal: BoardPalette): void {
   const r = Math.max(1.4, l.gap * 0.19);
-  ctx.fillStyle = COLORS.boardPeg;
+  ctx.fillStyle = pal.boardPeg;
   for (let row = 0; row < l.size - 1; row++) {
     const y = l.pad + row * l.pitch + l.cell + l.gap / 2;
     for (let col = 0; col < l.size - 1; col++) {
@@ -135,15 +165,15 @@ function drawPegs(ctx: CanvasRenderingContext2D, l: BoardLayout): void {
   }
 }
 
-function drawCells(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: number): void {
+function drawCells(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: number, pal: BoardPalette): void {
   const { layout: l, game } = view;
   const radius = Math.max(4, Math.round(l.cell / 7.5));
 
   for (let cell = 0; cell < cellCount; cell++) {
     const rect = cellRect(l, cell);
     const tileGrad = ctx.createLinearGradient(rect.x, rect.y, rect.x, rect.y + rect.h);
-    tileGrad.addColorStop(0, COLORS.cellTop);
-    tileGrad.addColorStop(1, COLORS.cellBottom);
+    tileGrad.addColorStop(0, pal.cellTop);
+    tileGrad.addColorStop(1, pal.cellBottom);
     path(ctx, rect, radius);
     ctx.fillStyle = tileGrad;
     ctx.fill();
@@ -158,13 +188,13 @@ function drawCells(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: nu
       ctx.fill();
       path(ctx, { x: rect.x + 0.5, y: rect.y + 0.5, w: rect.w - 1, h: rect.h - 1 }, radius);
       ctx.strokeStyle = theme.base;
-      ctx.globalAlpha = 0.35;
-      ctx.lineWidth = 1.2;
+      ctx.globalAlpha = pal.lockedAlpha;
+      ctx.lineWidth = 1.3;
       ctx.stroke();
       ctx.globalAlpha = 1;
     } else if (owners.length === 0 && game.turn > 0 && !view.draftKind) {
       path(ctx, rect, radius);
-      ctx.fillStyle = 'rgba(0,0,0,0.22)';
+      ctx.fillStyle = view.themeId === 'sakura' ? 'rgba(60,40,30,0.08)' : 'rgba(0,0,0,0.22)';
       ctx.fill();
     } else if (view.showInfluence) {
       const inf = view.influence[cell];
@@ -177,20 +207,18 @@ function drawCells(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: nu
 
     // 細緻的上緣高光框線，增加棋格厚度感
     path(ctx, { x: rect.x + 0.5, y: rect.y + 0.5, w: rect.w - 1, h: rect.h - 1 }, radius);
-    ctx.strokeStyle = COLORS.cellBorder;
+    ctx.strokeStyle = pal.cellBorder;
     ctx.lineWidth = 1;
     ctx.stroke();
   }
 }
 
-function drawReachable(ctx: CanvasRenderingContext2D, view: BoardView): void {
+function drawReachable(ctx: CanvasRenderingContext2D, view: BoardView, pal: BoardPalette): void {
   const { layout: l, game } = view;
   if (view.pendingTo !== null || view.reachable.length === 0) return;
   const radius = Math.max(4, Math.round(l.cell / 7.5));
   const theme = themeOf(game.current);
 
-  // 布子階段幾乎整盤都能放，所以不在每一格畫記號——四十幾個記號只會把棋盤變成
-  // 一張表格，反而看不見真正的棋子。能放哪裡由提示文字講，游標所在的那格才亮起來。
   if (view.draftKind !== null) {
     if (view.hoverCell === null || !view.reachable.includes(view.hoverCell)) return;
     const rect = cellRect(l, view.hoverCell);
@@ -210,10 +238,14 @@ function drawReachable(ctx: CanvasRenderingContext2D, view: BoardView): void {
     const rect = cellRect(l, cell);
     const isHover = cell === view.hoverCell;
     path(ctx, rect, radius);
-    ctx.fillStyle = isHover ? theme.soft : COLORS.reach;
+    ctx.fillStyle = isHover ? theme.soft : pal.reach;
     ctx.fill();
     path(ctx, { x: rect.x + 0.75, y: rect.y + 0.75, w: rect.w - 1.5, h: rect.h - 1.5 }, radius);
-    ctx.strokeStyle = isHover ? theme.base : 'rgba(255,255,255,0.20)';
+    ctx.strokeStyle = isHover
+      ? theme.base
+      : view.themeId === 'sakura'
+        ? 'rgba(15,23,42,0.22)'
+        : 'rgba(255,255,255,0.20)';
     ctx.lineWidth = isHover ? 1.8 : 1;
     ctx.stroke();
 
@@ -222,7 +254,7 @@ function drawReachable(ctx: CanvasRenderingContext2D, view: BoardView): void {
       ctx.beginPath();
       ctx.arc(x, y, Math.max(3.2, l.cell * 0.095), 0, Math.PI * 2);
       ctx.fillStyle = theme.base;
-      ctx.globalAlpha = 0.78;
+      ctx.globalAlpha = 0.85;
       ctx.fill();
       ctx.globalAlpha = 1;
     }
@@ -241,7 +273,7 @@ function drawHoverGhost(ctx: CanvasRenderingContext2D, view: BoardView): void {
   if (view.draftKind !== null) {
     ctx.save();
     ctx.globalAlpha = 0.78;
-    drawPawn(ctx, x, y, radius, game.current, view.draftKind, { selected: true });
+    drawPawn(ctx, x, y, radius, game.current, view.draftKind, view.skinId, { selected: true });
     ctx.restore();
     return;
   }
@@ -249,7 +281,7 @@ function drawHoverGhost(ctx: CanvasRenderingContext2D, view: BoardView): void {
   if (view.selected !== null) {
     ctx.save();
     ctx.globalAlpha = 0.58;
-    drawPawn(ctx, x, y, radius, game.current, game.kind[view.selected], { selected: false });
+    drawPawn(ctx, x, y, radius, game.current, game.kind[view.selected], view.skinId, { selected: false });
     ctx.restore();
   }
 }
@@ -260,21 +292,20 @@ function drawLastMove(ctx: CanvasRenderingContext2D, view: BoardView): void {
   const radius = Math.max(4, Math.round(l.cell / 7.5));
   ctx.save();
   ctx.setLineDash([4, 4]);
-  ctx.strokeStyle = 'rgba(255,255,255,0.26)';
+  ctx.strokeStyle = view.themeId === 'sakura' ? 'rgba(60,40,30,0.34)' : 'rgba(255,255,255,0.26)';
   ctx.lineWidth = 1.5;
   path(ctx, cellRect(l, lastMove.from), radius);
   ctx.stroke();
   ctx.restore();
 }
 
-function drawWalls(ctx: CanvasRenderingContext2D, view: BoardView, wallCount: number): void {
+function drawWalls(ctx: CanvasRenderingContext2D, view: BoardView, wallCount: number, pal: BoardPalette): void {
   const { layout: l, game } = view;
   const radius = l.wallThickness / 2;
   for (let wall = 0; wall < wallCount; wall++) {
     if (!game.walls[wall]) continue;
     const rect = wallRect(l, wall);
 
-    // 準備破掉的牆畫成半透明琥珀虛線框，讓人一眼看得出缺口已經打開
     if (view.pendingBreak === wall) {
       ctx.save();
       ctx.setLineDash([4, 3]);
@@ -297,7 +328,7 @@ function drawWalls(ctx: CanvasRenderingContext2D, view: BoardView, wallCount: nu
     ctx.shadowBlur = isLastBuilt ? 12 : 6;
     ctx.shadowOffsetY = isLastBuilt ? 0 : 1.5;
     path(ctx, rect, radius);
-    ctx.fillStyle = theme ? theme.base : COLORS.wall;
+    ctx.fillStyle = theme ? theme.base : pal.wallFallback;
     ctx.fill();
     ctx.restore();
 
@@ -483,7 +514,7 @@ function drawPawns(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: nu
     ctx.lineTo(to.x, to.y);
     ctx.stroke();
     ctx.restore();
-    drawPawn(ctx, from.x, from.y, radius, game.current, game.kind[view.selected], { ghost: true });
+    drawPawn(ctx, from.x, from.y, radius, game.current, game.kind[view.selected], view.skinId, { ghost: true });
   }
 
   const anim = view.moveAnim;
@@ -508,7 +539,7 @@ function drawPawns(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: nu
         r = radius * (0.45 + 0.55 * dropT);
       }
     }
-    drawPawn(ctx, x, y, r, owner, game.kind[cell], {
+    drawPawn(ctx, x, y, r, owner, game.kind[cell], view.skinId, {
       selected: cell === view.selected && view.pendingTo === null,
     });
   }
@@ -516,7 +547,7 @@ function drawPawns(ctx: CanvasRenderingContext2D, view: BoardView, cellCount: nu
   if (view.pendingTo !== null) {
     const { x, y } = cellCenter(l, view.pendingTo);
     const kind = view.selected === null ? CLASSIC : game.kind[view.selected];
-    drawPawn(ctx, x, y, radius, game.current, kind, { selected: true });
+    drawPawn(ctx, x, y, radius, game.current, kind, view.skinId, { selected: true });
   }
 }
 
@@ -540,12 +571,7 @@ function pawnPath(
   ctx.arc(x, y, radius, 0, Math.PI * 2);
 }
 
-/**
- * 精製桌遊棋子：立體斜向漸層＋底影＋依棋種雕刻內紋
- * - 方形（SQUARE）：內嵌方框與十字方向刻痕（提示「十字直線走法」）
- * - 圓形（CIRCLE）：內嵌同心雙環與中心軸點（提示「轉彎斜角走法」）
- * - 原版（CLASSIC）：簡潔溫潤圍棋石雙環
- */
+/** 依棋子造型（crown / gem / wood / neon）繪製棋子，保持方形與圓形的清晰區辨 */
 function drawPawn(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -553,6 +579,7 @@ function drawPawn(
   radius: number,
   player: number,
   kind: number,
+  skin: SkinId,
   opts: { selected?: boolean; ghost?: boolean } = {},
 ): void {
   const theme = themeOf(player);
@@ -568,47 +595,153 @@ function drawPawn(
     return;
   }
 
-  // 1. 底部陰影（或選取時的外發光）與立體漸層本體
+  // 1. 底部陰影（或選取時的外發光）與底色填充
   ctx.save();
   if (opts.selected) {
     ctx.shadowColor = theme.glow;
-    ctx.shadowBlur = radius * 1.05;
+    ctx.shadowBlur = radius * 1.1;
     ctx.shadowOffsetY = 0;
   } else {
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
-    ctx.shadowBlur = radius * 0.45;
-    ctx.shadowOffsetY = radius * 0.16;
+    ctx.shadowColor = skin === 'neon' ? theme.glow : 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = skin === 'neon' ? radius * 0.55 : radius * 0.45;
+    ctx.shadowOffsetY = skin === 'neon' ? 0 : radius * 0.16;
   }
 
-  const grad = ctx.createLinearGradient(x - radius, y - radius, x + radius, y + radius);
-  grad.addColorStop(0, theme.light);
-  grad.addColorStop(0.45, theme.base);
-  grad.addColorStop(1, theme.deep);
-
   pawnPath(ctx, x, y, radius, kind);
-  ctx.fillStyle = grad;
+  if (skin === 'neon') {
+    ctx.fillStyle = '#090e1a';
+  } else {
+    const grad = ctx.createLinearGradient(x - radius, y - radius, x + radius, y + radius);
+    grad.addColorStop(0, theme.light);
+    grad.addColorStop(0.45, theme.base);
+    grad.addColorStop(1, theme.deep);
+    ctx.fillStyle = grad;
+  }
   ctx.fill();
   ctx.restore();
 
-  // 2. 左上受光面。形狀本身已經分得出方形與圓形，再刻內紋只會讓棋子看起來像標靶。
-  ctx.save();
-  pawnPath(ctx, x, y, radius, kind);
-  ctx.clip();
-  const sheen = ctx.createLinearGradient(x - radius, y - radius, x + radius * 0.35, y + radius * 0.5);
-  sheen.addColorStop(0, 'rgba(255,255,255,0.34)');
-  sheen.addColorStop(0.55, 'rgba(255,255,255,0.05)');
-  sheen.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = sheen;
-  ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
-  ctx.restore();
+  // 2. 依造型畫受光面或質感細節
+  if (skin !== 'neon') {
+    ctx.save();
+    pawnPath(ctx, x, y, radius, kind);
+    ctx.clip();
+    const sheen = ctx.createLinearGradient(x - radius, y - radius, x + radius * 0.35, y + radius * 0.5);
+    sheen.addColorStop(0, skin === 'wood' ? 'rgba(255,245,220,0.28)' : 'rgba(255,255,255,0.34)');
+    sheen.addColorStop(0.55, 'rgba(255,255,255,0.05)');
+    sheen.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    ctx.restore();
+  }
 
-  // 3. 外緣高光邊框（選取時亮白外框）
+  // 3. 棋子紋章細節（crown / wood / neon；gem 保留純淨寶石感）
+  if (skin === 'crown' || skin === 'wood' || skin === 'neon') {
+    ctx.save();
+    const strokeCol =
+      skin === 'neon'
+        ? theme.light
+        : skin === 'crown'
+          ? 'rgba(255,255,255,0.68)'
+          : theme.ink;
+    ctx.strokeStyle = strokeCol;
+    ctx.globalAlpha = skin === 'neon' ? 0.9 : skin === 'crown' ? 0.62 : 0.48;
+    ctx.lineWidth = Math.max(1.3, radius * 0.085);
+
+    if (kind === SQUARE) {
+      const inner = radius * 0.45;
+      path(ctx, { x: x - inner, y: y - inner, w: inner * 2, h: inner * 2 }, inner * 0.22);
+      ctx.stroke();
+      if (skin === 'crown' || skin === 'neon') {
+        const tickIn = inner * 1.15;
+        const tickOut = radius * 0.68;
+        ctx.beginPath();
+        ctx.moveTo(x, y - tickIn);
+        ctx.lineTo(x, y - tickOut);
+        ctx.moveTo(x + tickIn, y);
+        ctx.lineTo(x + tickOut, y);
+        ctx.moveTo(x, y + tickIn);
+        ctx.lineTo(x, y + tickOut);
+        ctx.moveTo(x - tickIn, y);
+        ctx.lineTo(x - tickOut, y);
+        ctx.stroke();
+      }
+    } else if (kind === CIRCLE) {
+      ctx.beginPath();
+      ctx.arc(x, y, radius * 0.48, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = strokeCol;
+      ctx.beginPath();
+      ctx.arc(x, y, Math.max(1.5, radius * 0.13), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.arc(x, y, radius * 0.56, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 4. 外緣高光邊框
   ctx.save();
   pawnPath(ctx, x, y, radius, kind);
-  ctx.strokeStyle = opts.selected ? '#ffffff' : 'rgba(255,255,255,0.26)';
-  ctx.lineWidth = opts.selected ? 2.6 : 1.2;
+  if (opts.selected) {
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.8;
+  } else if (skin === 'crown') {
+    const rim = ctx.createLinearGradient(x - radius, y - radius, x + radius, y + radius);
+    rim.addColorStop(0, '#fef08a');
+    rim.addColorStop(0.5, '#f59e0b');
+    rim.addColorStop(1, '#b45309');
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = Math.max(2, radius * 0.12);
+  } else if (skin === 'neon') {
+    ctx.strokeStyle = theme.base;
+    ctx.lineWidth = Math.max(2.2, radius * 0.13);
+  } else if (skin === 'wood') {
+    ctx.strokeStyle = 'rgba(45, 25, 12, 0.55)';
+    ctx.lineWidth = 1.6;
+  } else {
+    ctx.strokeStyle = 'rgba(255,255,255,0.28)';
+    ctx.lineWidth = 1.2;
+  }
   ctx.stroke();
   ctx.restore();
+}
+
+function drawParticles(ctx: CanvasRenderingContext2D, particles: Particle[]): void {
+  for (const p of particles) {
+    const alpha = Math.max(0, Math.min(1, p.life / p.maxLife));
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.color;
+    if (p.shape === 'square') {
+      ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+    } else {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size / 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+}
+
+function drawPopups(ctx: CanvasRenderingContext2D, popups: ScorePopup[]): void {
+  for (const pop of popups) {
+    const progress = 1 - Math.max(0, Math.min(1, pop.life / pop.maxLife));
+    const y = pop.y - easeOutCubic(progress) * 26;
+    const alpha = progress < 0.7 ? 1 : 1 - (progress - 0.7) / 0.3;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, alpha);
+    ctx.font = '800 18px "Plus Jakarta Sans", "Noto Sans TC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(7, 11, 19, 0.85)';
+    ctx.strokeText(pop.text, pop.x, y);
+    ctx.fillStyle = pop.color;
+    ctx.fillText(pop.text, pop.x, y);
+    ctx.restore();
+  }
 }
 
 function drawFinishedVeil(ctx: CanvasRenderingContext2D, l: BoardLayout): void {

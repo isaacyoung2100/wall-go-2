@@ -9,6 +9,7 @@ import {
   breaksLeft,
   components,
   draftingNow,
+  hasBreak,
   isTerminal,
   legalWalls,
   pawnsOf,
@@ -22,17 +23,31 @@ import { AI_PROFILES, estimate, influenceMap } from '../ai';
 import type { Difficulty } from '../ai';
 import { normalizeRoomCode } from '../net/protocol';
 import { LocalSession } from '../session/local';
-import { loadPlayerName, savePlayerName } from '../session/online';
-import { createOnlineSession, onlineAvailable } from '../session/connect';
+import { loadClientId, loadPlayerName, savePlayerName } from '../session/online';
+import { createOnlineSession, getRoomStore, matchmakingAvailable, onlineAvailable } from '../session/connect';
+import { Matchmaker } from '../session/matchmaker';
+import type { MatchSnapshot } from '../session/matchmaker';
 import type { Session, SessionView } from '../session/types';
 import { lastMoveOf } from '../session/types';
 import { themeOf } from './theme';
 import type { BoardLayout } from './layout';
-import { cellAtPoint, computeLayout, wallAtPoint } from './layout';
+import { cellAtPoint, cellCenter, computeLayout, wallAtPoint, wallRect } from './layout';
 import { MOVE_ANIM_DURATION_MS, draw } from './render';
-import type { BoardView, MoveAnimation } from './render';
+import type { BoardView, MoveAnimation, Particle, ScorePopup } from './render';
 import { mountSetupCards } from './setup-cards';
 import type { SetupPickerHandle } from './setup-cards';
+import * as sound from './sound';
+import {
+  AVATARS,
+  SKINS,
+  THEMES,
+  applyThemeToDom,
+  loadCustomization,
+  saveCustomization,
+  themeDefOf,
+} from './customize';
+import type { Customization } from './customize';
+import { EMOTES, emoteById, pickAiReaction } from './emotes';
 
 interface Elements {
   app: HTMLElement;
@@ -68,6 +83,14 @@ interface Elements {
   seatsBlock: HTMLElement;
   nameBlock: HTMLElement;
   startGame: HTMLButtonElement;
+  startMatch: HTMLButtonElement;
+  pickMatch: HTMLButtonElement;
+  matchBar: HTMLElement;
+  matchText: HTMLElement;
+  matchElapsed: HTMLElement;
+  matchNotify: HTMLButtonElement;
+  matchEnter: HTMLButtonElement;
+  matchCancel: HTMLButtonElement;
   joinBlock: HTMLElement;
   orLine: HTMLElement;
   inviteUrl: HTMLElement;
@@ -90,6 +113,21 @@ interface Elements {
   leaveRoom: HTMLButtonElement;
   netStatus: HTMLElement;
   netNotice: HTMLElement;
+  openCustomize: HTMLButtonElement;
+  toggleMute: HTMLButtonElement;
+  profileAvatar: HTMLElement;
+  profileName: HTMLElement;
+  profileTheme: HTMLElement;
+  profileCustomize: HTMLButtonElement;
+  emoteToggle: HTMLButtonElement;
+  emotePicker: HTMLElement;
+  emoteStage: HTMLElement;
+  customizeModal: HTMLElement;
+  customizeBackdrop: HTMLElement;
+  closeCustomize: HTMLButtonElement;
+  themeGrid: HTMLElement;
+  skinGrid: HTMLElement;
+  avatarGrid: HTMLElement;
 }
 
 type Screen = 'home' | 'setup' | 'lobby' | 'game';
@@ -130,13 +168,27 @@ export class Controller {
   private guideSignature = '';
   private activeAnim: ActiveAnim | null = null;
   private screen: Screen = 'home';
-  private pendingMode: 'local' | 'ai' | 'online' = 'local';
+  private pendingMode: 'local' | 'ai' | 'online' | 'match' = 'local';
   /** 「自己跟電腦下」時由誰先出手 */
   private firstMove: 'me' | 'ai' = 'me';
   private rulesSignature = '';
   /** 對弈時長：從看到 turn 0（開局）算到終局。中途才加入線上房就不計時 */
   private clockStart: number | null = null;
   private clockEnd: number | null = null;
+  private matchmaker: Matchmaker | null = null;
+  private matchTick: number | null = null;
+  private matchAutoTimer: number | null = null;
+  private titleBlinkTimer: number | null = null;
+  private resizeRaf: number | null = null;
+  private readonly baseTitle = document.title;
+  private custom: Customization;
+  private particles: Particle[] = [];
+  private popups: ScorePopup[] = [];
+  private lastTickAt = 0;
+  private prevScores: number[] = [];
+  private lastEmoteSentAt = 0;
+  private lastSeenEmoteAt = 0;
+  private aiEmoteTimer: number | null = null;
 
   constructor(el: Elements) {
     this.el = el;
@@ -144,6 +196,8 @@ export class Controller {
     if (!ctx) throw new Error('canvas 2d context unavailable');
     this.ctx = ctx;
     this.layout = computeLayout(7, 640);
+    this.custom = loadCustomization();
+    applyThemeToDom(this.custom.theme);
 
     this.setupPicker = mountSetupCards(el.setupPicker, this.setupId, (id) => {
       if (id === this.setupId && this.session.view().setupId === id) return;
@@ -155,6 +209,9 @@ export class Controller {
     });
 
     this.wireEvents();
+    this.buildEmotePicker();
+    this.renderCustomizationUi();
+    this.updateMuteButton();
     this.el.playerName.value = loadPlayerName();
     if (!navigator.share) {
       this.el.shareLink.classList.add('hidden');
@@ -186,27 +243,35 @@ export class Controller {
   }
 
   /** 從首頁的某張模式卡進到設定頁；帶 joinCode 就是朋友點邀請連結進來的 */
-  private enterSetup(mode: 'local' | 'ai' | 'online', joinCode = ''): void {
+  private enterSetup(mode: 'local' | 'ai' | 'online' | 'match', joinCode = ''): void {
     this.pendingMode = mode;
     const online = mode === 'online';
+    const match = mode === 'match';
+    const needName = online || match;
     const joining = online && joinCode.length >= 4;
     this.el.setupTitle.textContent = joining
       ? `加入房間 ${joinCode}`
-      : online
-        ? '和朋友線上對戰'
-        : mode === 'ai'
-          ? '自己跟電腦下'
-          : '同一台裝置';
+      : match
+        ? '快速配對（隨機對戰）'
+        : online
+          ? '和朋友線上對戰'
+          : mode === 'ai'
+            ? '自己跟電腦下'
+            : '同一台裝置';
     this.el.setupSub.textContent = joining
       ? '朋友邀你一起下，填個暱稱就能進去。'
-      : online
-        ? '先選規則，開好房間後把連結傳給朋友。'
-        : '先選規則，再決定每個位子坐的是人還是電腦。';
+      : match
+        ? '選好盤式就會開始配對，等人的時候直接跟電腦對練。'
+        : online
+          ? '先選規則，開好房間後把連結傳給朋友。'
+          : '先選規則，再決定每個位子坐的是人還是電腦。';
     this.el.setupPicker.classList.toggle('hidden', joining);
     this.setupPicker.reveal(this.setupId);
-    this.el.seatsBlock.classList.toggle('hidden', online);
-    this.el.nameBlock.classList.toggle('hidden', !online);
-    this.el.startGame.classList.toggle('hidden', online);
+    this.el.seatsBlock.classList.toggle('hidden', needName);
+    this.el.nameBlock.classList.toggle('hidden', !needName);
+    this.el.startGame.classList.toggle('hidden', needName);
+    this.el.startMatch.classList.toggle('hidden', !match);
+    this.el.startMatch.disabled = match && !matchmakingAvailable();
     this.el.createRoom.classList.toggle('hidden', !online || joining);
     this.el.joinBlock.classList.toggle('hidden', !online);
     this.el.orLine.classList.toggle('hidden', joining);
@@ -217,19 +282,24 @@ export class Controller {
         '這個版本沒有設定連線方式，所以不能跟別的裝置連線對戰。' +
           '同一台裝置的多人對戰與電腦對手都正常可用。',
       );
+    } else if (match && !matchmakingAvailable()) {
+      this.showNotice(
+        '目前版本沒有啟用雲端資料庫，無法跨裝置快速配對。請改用「自己跟電腦下」或本機對戰。',
+      );
     }
-    if (!online) this.applySeatDefaults();
+    if (!needName) this.applySeatDefaults();
     // 先 showScreen 再畫先手列：renderFirstMove 看的是 this.screen，順序反了就不會顯示
     this.showScreen('setup');
     this.renderFirstMove();
   }
 
-  /** 「同一台裝置」全部是人；「自己跟電腦下」只留一個位子給人，位置由先手設定決定 */
+  /** 「同一台裝置」全部是人；「自己跟電腦下」或「排隊練習」只留一個位子給人 */
   private applySeatDefaults(): void {
     const count = this.session.view().seats.length;
     const mySeat = this.pendingMode === 'ai' && this.firstMove === 'ai' ? 1 : 0;
+    const vsAi = this.pendingMode === 'ai' || this.pendingMode === 'match';
     for (let i = 0; i < count; i++) {
-      if (this.pendingMode === 'ai') this.session.setSeat(i, i === mySeat ? 'human' : 'ai', 'normal');
+      if (vsAi) this.session.setSeat(i, i === mySeat ? 'human' : 'ai', 'normal');
       else this.session.setSeat(i, 'human');
     }
   }
@@ -276,8 +346,16 @@ export class Controller {
     this.session = session;
     this.clearSelection();
     this.activeAnim = null;
+    this.particles = [];
+    this.popups = [];
     this.seenTurn = -1;
     this.seatSignature = '';
+    this.lastSeenEmoteAt = 0;
+    if (this.aiEmoteTimer !== null) {
+      window.clearTimeout(this.aiEmoteTimer);
+      this.aiEmoteTimer = null;
+    }
+    this.prevScores = score(session.view().game).scores;
     session.onChange(() => this.onSessionChange());
     this.resize();
     this.refresh();
@@ -301,17 +379,31 @@ export class Controller {
 
   private onSessionChange(): void {
     const view = this.session.view();
+    if (view.emote && view.emote.at > this.lastSeenEmoteAt) {
+      this.lastSeenEmoteAt = view.emote.at;
+      const seat = view.seats[view.emote.by];
+      if (!seat?.mine) {
+        this.spawnEmoteBubble(view.emote.by, view.emote.id, this.nameOf(view, view.emote.by));
+        sound.playEmote(view.emote.id);
+      }
+    }
+
     if (view.game.turn !== this.seenTurn || view.mode !== this.seenMode) {
+      const nextScores = score(view.game).scores;
       if (view.mode === this.seenMode && this.seenTurn >= 0 && view.game.turn === this.seenTurn + 1) {
         const last = lastMoveOf(view.game);
         if (last) {
           const placed = view.game.turn <= view.game.config.draftOrder.length;
           const mover = view.game.owner[last.to] >= 0 ? view.game.owner[last.to] : 0;
           this.activeAnim = { move: last, startedAt: performance.now(), mover, placed };
+          this.triggerMoveJuice(view, last, mover, placed, nextScores);
         }
       } else {
         this.activeAnim = null;
+        this.particles = [];
+        this.popups = [];
       }
+      this.prevScores = nextScores;
       this.clearSelection();
       this.seenTurn = view.game.turn;
       this.seenMode = view.mode;
@@ -351,19 +443,27 @@ export class Controller {
     this.el.pickLocal.addEventListener('click', () => backToLocal('local'));
     this.el.pickAi.addEventListener('click', () => backToLocal('ai'));
     this.el.pickOnline.addEventListener('click', () => this.enterSetup('online'));
+    this.el.pickMatch.addEventListener('click', () => this.enterSetup('match'));
     this.el.backHome.addEventListener('click', () => this.showScreen('home'));
     this.el.backMenu.addEventListener('click', () => {
+      void this.cancelMatch();
       if (this.session.view().mode === 'online') this.leaveRoom();
       else this.showScreen('home');
     });
 
     this.el.startGame.addEventListener('click', () => {
+      void this.cancelMatch();
       if (this.session.view().mode === 'online') this.useLocal();
       this.session.reset();
       this.showScreen('game');
     });
+    this.el.startMatch.addEventListener('click', () => this.beginQuickMatch());
+    this.el.matchCancel.addEventListener('click', () => void this.cancelMatch());
+    this.el.matchEnter.addEventListener('click', () => this.enterMatchedRoom());
+    this.el.matchNotify.addEventListener('click', () => void this.requestMatchNotification());
 
     this.el.createRoom.addEventListener('click', () => {
+      void this.cancelMatch();
       if (this.useOnline({ kind: 'create', setupId: this.setupId })) this.showScreen('lobby');
     });
     this.el.joinRoom.addEventListener('click', () => {
@@ -372,6 +472,7 @@ export class Controller {
         this.showNotice('請輸入 4 碼房號');
         return;
       }
+      void this.cancelMatch();
       if (this.useOnline({ kind: 'join', code })) this.showScreen('lobby');
     });
     this.el.joinCode.addEventListener('keydown', (ev) => {
@@ -383,16 +484,47 @@ export class Controller {
     this.el.gameCopyLink.addEventListener('click', () => this.copyInvite(this.el.gameCopyLink));
     this.el.shareLink.addEventListener('click', () => this.shareInvite());
 
+    this.el.openCustomize.addEventListener('click', () => this.openCustomizeModal());
+    this.el.profileCustomize.addEventListener('click', () => this.openCustomizeModal());
+    this.el.closeCustomize.addEventListener('click', () => this.closeCustomizeModal());
+    this.el.customizeBackdrop.addEventListener('click', () => this.closeCustomizeModal());
+    this.el.toggleMute.addEventListener('click', () => {
+      sound.toggleMute();
+      this.updateMuteButton();
+    });
+    this.el.emoteToggle.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const open = this.el.emotePicker.classList.toggle('hidden');
+      this.el.emoteToggle.classList.toggle('active', !open);
+    });
+    document.addEventListener('click', (ev) => {
+      if (!this.el.emotePicker.classList.contains('hidden')) {
+        const target = ev.target as Node | null;
+        if (target && !this.el.emotePicker.contains(target) && target !== this.el.emoteToggle) {
+          this.closeEmotePicker();
+        }
+      }
+    });
+
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape') {
+        if (!this.el.customizeModal.classList.contains('hidden')) {
+          this.closeCustomizeModal();
+          return;
+        }
+        this.closeEmotePicker();
         this.clearSelection();
         this.refresh();
       }
       if ((ev.key === 'u' || ev.key === 'U') && document.activeElement?.tagName !== 'INPUT') this.session.undo();
     });
 
-    new ResizeObserver(() => this.resize()).observe(this.el.boardWrap);
-    window.addEventListener('resize', () => this.resize());
+    new ResizeObserver(() => this.scheduleResize()).observe(this.el.boardWrap);
+    window.addEventListener('resize', () => this.scheduleResize());
+    window.addEventListener('pagehide', () => void this.cancelMatch());
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) this.stopTitleBlink();
+    });
   }
 
   private inviteLink(code: string): string {
@@ -439,25 +571,27 @@ export class Controller {
 
   // ------------------------------------------------------------ 版面
 
+  private scheduleResize(): void {
+    if (this.resizeRaf !== null) return;
+    this.resizeRaf = window.requestAnimationFrame(() => {
+      this.resizeRaf = null;
+      this.resize();
+    });
+  }
+
   private resize(): void {
     if (this.screen !== 'game') return;
     const view = this.session?.view();
     const size = view?.game.config.size ?? 7;
-    // .board-wrap 在寬版面是 flex 的一格，高度由版面分配、不隨畫布改變，
-    // 所以直接量它就好——不必再用 innerHeight 減一個猜出來的常數，
-    // 那個常數每次上面多一條列就會失準，正是棋盤會被擠到畫面外的原因。
     const wrap = this.el.boardWrap;
     const pad = 20;
-    // 寬度要量外層的 .board-stage，不能量外框：外框是置中的 flex 項目，
-    // 寬度由畫布撐出來，拿它回推畫布大小會互相鎖死在最小值。
-    // 高度則相反——外框是 flex: 1，高度由版面分配，跟畫布無關，量它才準。
     const availWidth = (wrap.parentElement?.clientWidth || 660) - pad;
     const availHeight = (wrap.clientHeight || 660) - pad;
     const wide = window.innerWidth >= 980;
     const available = wide
       ? Math.min(availWidth, availHeight, 720)
       : Math.min(availWidth, 720);
-    this.layout = computeLayout(size, Math.max(280, available));
+    this.layout = computeLayout(size, Math.max(240, available));
     const dpr = window.devicePixelRatio || 1;
     const { canvas } = this.el;
     canvas.width = Math.round(this.layout.extent * dpr);
@@ -466,9 +600,10 @@ export class Controller {
     canvas.style.height = `${this.layout.extent}px`;
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // 讓上方指揮列與布子匣的寬度跟棋盤外框精準切齊
-    const outerWidth = `${this.layout.extent + 22}px`;
+    // 上方指揮列與配對列至少保底 520px（或撐滿左欄），才不會在棋盤偏小時跟著縮成窄條、換行吃掉高度
+    const outerWidth = `${Math.max(520, this.layout.extent + 22)}px`;
     this.el.turnBanner.style.maxWidth = outerWidth;
+    this.el.matchBar.style.maxWidth = outerWidth;
 
     this.render();
   }
@@ -751,6 +886,10 @@ export class Controller {
     const sessionView = this.session.view();
     const game = sessionView.game;
     const now = performance.now();
+    const dt = this.lastTickAt > 0 ? Math.min(0.05, (now - this.lastTickAt) / 1000) : 0.016;
+    this.lastTickAt = now;
+    this.stepEffects(dt);
+
     let moveAnim: MoveAnimation | null = null;
     if (this.activeAnim) {
       const elapsedMs = now - this.activeAnim.startedAt;
@@ -775,6 +914,8 @@ export class Controller {
     const view: BoardView = {
       game,
       layout: this.layout,
+      themeId: this.custom.theme,
+      skinId: this.custom.skin,
       selected: this.selected,
       pendingTo: this.pendingTo,
       pendingBreak: this.pendingBreak,
@@ -788,6 +929,8 @@ export class Controller {
       showInfluence: this.showInfluence,
       lastMove: lastMoveOf(game),
       moveAnim,
+      particles: this.particles,
+      popups: this.popups,
       compOf,
       compOwners: list.map((c) => c.owners),
       influence: influenceMap(game),
@@ -796,7 +939,11 @@ export class Controller {
     draw(this.ctx, view);
 
     const needsLoop =
-      this.wallChoices.length > 0 || this.breakWallChoices.length > 0 || moveAnim !== null;
+      this.wallChoices.length > 0 ||
+      this.breakWallChoices.length > 0 ||
+      moveAnim !== null ||
+      this.particles.length > 0 ||
+      this.popups.length > 0;
     if (needsLoop && this.raf === null) {
       this.raf = window.requestAnimationFrame(() => {
         this.raf = null;
@@ -815,6 +962,7 @@ export class Controller {
 
     this.renderPieceGuide(view.setupId);
     this.renderRules(view);
+    this.renderMatchBar();
     this.renderDraftTray(view);
     this.renderStepFlow(view);
     this.renderTerritoryBar(game, breakdown.scores, est);
@@ -1136,7 +1284,13 @@ export class Controller {
 
       const who = document.createElement('span');
       who.className = 'who';
-      who.append(document.createTextNode(this.nameOf(view, index)));
+      const labelText =
+        seat.mine && view.mode === 'local' && view.seats.filter((s) => s.mine).length === 1
+          ? `${this.custom.avatar} ${this.nameOf(view, index)}`
+          : seat.mine && view.mode === 'online'
+            ? `${this.custom.avatar} ${this.nameOf(view, index)}`
+            : this.nameOf(view, index);
+      who.append(document.createTextNode(labelText));
 
       const badgeText = this.seatBadge(seat.kind, seat.difficulty);
       if (badgeText) {
@@ -1416,6 +1570,491 @@ export class Controller {
     card.append(title, line, meta, again);
     this.el.result.replaceChildren(card);
   }
+
+  // ------------------------------------------------------------ 快速配對與通知
+
+  private beginQuickMatch(): void {
+    const store = getRoomStore();
+    if (!store) {
+      this.showNotice('目前版本沒有啟用雲端資料庫，無法跨裝置快速配對。');
+      return;
+    }
+
+    const name = this.el.playerName.value.trim().slice(0, 12);
+    savePlayerName(name);
+
+    // 在點擊事件當下順手申請桌面通知權限（非阻塞），排到時即使切換分頁也能跳通知
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      void Notification.requestPermission()
+        .then(() => this.renderMatchBar())
+        .catch(() => {});
+    }
+
+    void this.cancelMatch();
+
+    // 馬上開一盤單機對電腦讓玩家在排隊期間先熱身（像鬥陣特攻的練習模式）
+    this.pendingMode = 'match';
+    this.useLocal();
+    this.applySeatDefaults();
+    this.session.reset();
+
+    this.matchmaker = new Matchmaker({ store, clientId: loadClientId() });
+    this.matchmaker.onChange((snap) => this.onMatchChange(snap));
+    this.matchTick = window.setInterval(() => this.renderMatchBar(), 1000);
+    void this.matchmaker.start(this.setupId, name || '玩家');
+    this.showScreen('game');
+    this.renderMatchBar();
+    this.scheduleResize();
+  }
+
+  private async cancelMatch(): Promise<void> {
+    if (this.matchTick !== null) {
+      window.clearInterval(this.matchTick);
+      this.matchTick = null;
+    }
+    if (this.matchAutoTimer !== null) {
+      window.clearTimeout(this.matchAutoTimer);
+      this.matchAutoTimer = null;
+    }
+    this.stopTitleBlink();
+    const mm = this.matchmaker;
+    this.matchmaker = null;
+    if (mm) await mm.cancel();
+    this.renderMatchBar();
+  }
+
+  private onMatchChange(snap: MatchSnapshot): void {
+    if (snap.status === 'matched') {
+      sound.playMatchChime();
+      this.notifyMatched();
+      if (this.matchAutoTimer === null) {
+        this.matchAutoTimer = window.setTimeout(() => this.enterMatchedRoom(), 2500);
+      }
+    }
+    this.renderMatchBar();
+  }
+
+  private enterMatchedRoom(): void {
+    if (this.matchTick !== null) {
+      window.clearInterval(this.matchTick);
+      this.matchTick = null;
+    }
+    if (this.matchAutoTimer !== null) {
+      window.clearTimeout(this.matchAutoTimer);
+      this.matchAutoTimer = null;
+    }
+    this.stopTitleBlink();
+
+    const code = this.matchmaker?.consumeMatchedCode() ?? null;
+    this.matchmaker = null;
+    this.renderMatchBar();
+    if (!code) return;
+
+    if (this.useOnline({ kind: 'join', code })) {
+      // 進 lobby 之後一旦房間同步到滿員，refresh() 會自動切進 game 畫面，避免還沒載入時閃爍
+      this.showScreen('lobby');
+    }
+  }
+
+  private async requestMatchNotification(): Promise<void> {
+    if (typeof Notification === 'undefined') return;
+    try {
+      await Notification.requestPermission();
+    } catch {
+      /* 瀏覽器拒絕或不支援時維持靜默 */
+    }
+    this.renderMatchBar();
+  }
+
+  private notifyMatched(): void {
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.startTitleBlink();
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
+      try {
+        const n = new Notification('圍牆棋配對成功！', {
+          body: '對手已就緒，點此立刻進入對戰',
+          tag: 'wallgo-match',
+        });
+        n.onclick = () => {
+          window.focus();
+          n.close();
+        };
+      } catch {
+        /* 部份手機瀏覽器不允許直接 new Notification，改依賴音效與分頁標題閃爍 */
+      }
+    }
+  }
+
+  private startTitleBlink(): void {
+    if (this.titleBlinkTimer !== null) return;
+    let on = true;
+    document.title = `【配對成功！】${this.baseTitle}`;
+    this.titleBlinkTimer = window.setInterval(() => {
+      on = !on;
+      document.title = on ? `【配對成功！】${this.baseTitle}` : `【對手來了！】${this.baseTitle}`;
+    }, 900);
+  }
+
+  private stopTitleBlink(): void {
+    if (this.titleBlinkTimer !== null) {
+      window.clearInterval(this.titleBlinkTimer);
+      this.titleBlinkTimer = null;
+    }
+    document.title = this.baseTitle;
+  }
+
+  private renderMatchBar(): void {
+    const snap = this.matchmaker?.snapshot();
+    const wasShown = !this.el.matchBar.classList.contains('hidden');
+    const show = !!snap && snap.status !== 'idle' && this.screen === 'game';
+    this.el.matchBar.classList.toggle('hidden', !show);
+    if (wasShown !== show) this.scheduleResize();
+    if (!show || !snap) return;
+
+    this.el.matchBar.classList.toggle('is-matched', snap.status === 'matched');
+    this.el.matchBar.classList.toggle('is-error', snap.status === 'error');
+
+    const elapsedSec = snap.startedAt ? Math.max(0, Math.floor((Date.now() - snap.startedAt) / 1000)) : 0;
+    const mm = String(Math.floor(elapsedSec / 60)).padStart(2, '0');
+    const ss = String(elapsedSec % 60).padStart(2, '0');
+    this.el.matchElapsed.textContent = `${mm}:${ss}`;
+
+    const label = setupById(snap.setupId).label;
+    if (snap.status === 'matched') {
+      this.el.matchText.textContent = `🎉 配對成功（${label}）！即將進入對戰…`;
+    } else if (snap.status === 'error') {
+      this.el.matchText.textContent = snap.error ?? '配對發生錯誤';
+    } else if (snap.playersNeeded > 2) {
+      this.el.matchText.textContent = `配對中 · ${label}（${snap.playersFound}/${snap.playersNeeded} 位）· 先跟電腦熱身`;
+    } else {
+      this.el.matchText.textContent = `配對中 · ${label} · 排隊期間可先跟電腦對練`;
+    }
+
+    const canAskNotify =
+      snap.status === 'searching' &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'default';
+    this.el.matchNotify.classList.toggle('hidden', !canAskNotify);
+    this.el.matchEnter.classList.toggle('hidden', snap.status !== 'matched');
+    this.el.matchCancel.textContent = snap.status === 'error' ? '關閉' : '取消配對';
+  }
+
+  // ------------------------------------------------------------ 音效、粒子與戰況反饋
+
+  private triggerMoveJuice(
+    view: SessionView,
+    move: Move,
+    mover: number,
+    placed: boolean,
+    nextScores: number[],
+  ): void {
+    const game = view.game;
+    const theme = themeOf(mover);
+
+    if (placed) {
+      sound.playPlace();
+      const pos = cellCenter(this.layout, move.to);
+      this.spawnBurst(pos.x, pos.y, theme.base, 8, 'circle');
+      return;
+    }
+
+    if (hasBreak(move)) {
+      sound.playBreak();
+      const wr = wallRect(this.layout, move.brk as WallId);
+      this.spawnBurst(wr.x + wr.w / 2, wr.y + wr.h / 2, '#fbbf24', 18, 'square');
+      this.shakeBoard();
+    } else {
+      sound.playWall();
+    }
+
+    if (move.wall !== NO_WALL) {
+      const wr = wallRect(this.layout, move.wall);
+      this.spawnBurst(wr.x + wr.w / 2, wr.y + wr.h / 2, theme.light, 9, 'square');
+    }
+
+    // 偵測這一步是否新封住領地，畫出漂浮 +N 分數提示
+    const pos = cellCenter(this.layout, move.to);
+    let maxGain = 0;
+    for (let p = 0; p < nextScores.length; p++) {
+      const gain = (nextScores[p] ?? 0) - (this.prevScores[p] ?? 0);
+      if (gain > 0) {
+        if (gain > maxGain) maxGain = gain;
+        this.popups.push({
+          x: pos.x,
+          y: pos.y - 10,
+          text: `+${gain}`,
+          color: themeOf(p).light,
+          life: 0.95,
+          maxLife: 0.95,
+        });
+      }
+    }
+    if (maxGain > 0 && !game.finished) {
+      sound.playSeal(maxGain);
+    }
+
+    if (game.finished) {
+      sound.playVictory();
+      const mid = this.layout.extent / 2;
+      for (const w of winners(game)) {
+        this.spawnBurst(mid, mid * 0.65, themeOf(w).base, 26, 'square');
+        this.spawnBurst(mid, mid * 0.65, '#fde047', 16, 'circle');
+      }
+    }
+
+    // 本機對電腦時，依關鍵戰況觸發電腦對手表情反應
+    if (view.mode === 'local') {
+      const seat = view.seats[mover];
+      let reaction: string | null = null;
+      if (game.finished && seat?.kind === 'ai') {
+        reaction = pickAiReaction('aiWin');
+      } else if (hasBreak(move) && seat?.kind === 'human') {
+        reaction = pickAiReaction('humanBreak');
+      } else if (maxGain >= 5) {
+        reaction = pickAiReaction(seat?.kind === 'ai' ? 'aiBigSeal' : 'humanBigSeal');
+      }
+      if (reaction) {
+        const aiSeat = view.seats.find((s) => s.kind === 'ai');
+        if (aiSeat) this.scheduleAiEmote(aiSeat.index, reaction, this.nameOf(view, aiSeat.index));
+      }
+    }
+  }
+
+  private spawnBurst(x: number, y: number, color: string, count: number, shape: 'square' | 'circle'): void {
+    for (let i = 0; i < count; i++) {
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.5;
+      const speed = 45 + Math.random() * 115;
+      const maxLife = 0.38 + Math.random() * 0.34;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 20,
+        size: 3.5 + Math.random() * 4.5,
+        color,
+        life: maxLife,
+        maxLife,
+        shape,
+      });
+    }
+  }
+
+  private stepEffects(dt: number): void {
+    if (this.particles.length > 0) {
+      for (const p of this.particles) {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vy += 180 * dt;
+        p.life -= dt;
+      }
+      this.particles = this.particles.filter((p) => p.life > 0);
+    }
+    if (this.popups.length > 0) {
+      for (const pop of this.popups) pop.life -= dt;
+      this.popups = this.popups.filter((pop) => pop.life > 0);
+    }
+  }
+
+  private shakeBoard(): void {
+    this.el.boardWrap.classList.remove('shake');
+    void this.el.boardWrap.offsetWidth;
+    this.el.boardWrap.classList.add('shake');
+  }
+
+  // ------------------------------------------------------------ 皇室戰爭風格表情貼圖
+
+  private buildEmotePicker(): void {
+    this.el.emotePicker.replaceChildren();
+    for (const em of EMOTES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'emote-choice';
+      btn.dataset.emoteId = em.id;
+
+      const emoji = document.createElement('span');
+      emoji.className = 'emote-choice-emoji';
+      emoji.textContent = em.emoji;
+
+      const label = document.createElement('span');
+      label.className = 'emote-choice-label';
+      label.textContent = em.label;
+
+      btn.append(emoji, label);
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        this.sendEmoteSticker(em.id);
+        this.closeEmotePicker();
+      });
+      this.el.emotePicker.append(btn);
+    }
+  }
+
+  private closeEmotePicker(): void {
+    this.el.emotePicker.classList.add('hidden');
+    this.el.emoteToggle.classList.remove('active');
+  }
+
+  private sendEmoteSticker(emoteId: string): void {
+    const now = Date.now();
+    if (now - this.lastEmoteSentAt < 2200) return;
+    this.lastEmoteSentAt = now;
+
+    const view = this.session.view();
+    const mySeat = view.seats.find((s) => s.mine)?.index ?? view.game.current;
+    this.spawnEmoteBubble(mySeat, emoteId, this.nameOf(view, mySeat));
+    sound.playEmote(emoteId);
+    this.session.sendEmote?.(emoteId);
+
+    // 暫時進入冷卻視覺提示
+    this.el.emoteToggle.disabled = true;
+    window.setTimeout(() => {
+      this.el.emoteToggle.disabled = false;
+    }, 2200);
+
+    if (view.mode === 'local') {
+      const aiSeat = view.seats.find((s) => s.kind === 'ai');
+      const reply = aiSeat ? pickAiReaction('humanEmote') : null;
+      if (aiSeat && reply) {
+        this.scheduleAiEmote(aiSeat.index, reply, this.nameOf(view, aiSeat.index));
+      }
+    }
+  }
+
+  private scheduleAiEmote(playerIndex: number, emoteId: string, who: string): void {
+    if (this.aiEmoteTimer !== null) window.clearTimeout(this.aiEmoteTimer);
+    this.aiEmoteTimer = window.setTimeout(() => {
+      this.aiEmoteTimer = null;
+      if (this.screen !== 'game') return;
+      this.spawnEmoteBubble(playerIndex, emoteId, who);
+      sound.playEmote(emoteId);
+    }, 550);
+  }
+
+  private spawnEmoteBubble(playerIndex: number, emoteId: string, who: string): void {
+    const def = emoteById(emoteId);
+    if (!def) return;
+
+    // 同一位玩家若連續發送，先清掉他上一顆氣泡避免疊在一起
+    const existing = this.el.emoteStage.querySelector(`.emote-bubble.pos-${playerIndex % 4}`);
+    existing?.remove();
+
+    const bubble = document.createElement('div');
+    bubble.className = `emote-bubble pos-${playerIndex % 4}`;
+    bubble.style.setProperty('--bubble-color', themeOf(playerIndex).base);
+
+    const emoji = document.createElement('span');
+    emoji.className = 'emote-bubble-emoji';
+    emoji.textContent = def.emoji;
+
+    const body = document.createElement('div');
+    body.className = 'emote-bubble-body';
+    const whoEl = document.createElement('span');
+    whoEl.className = 'emote-bubble-who';
+    whoEl.textContent = who;
+    const textEl = document.createElement('span');
+    textEl.className = 'emote-bubble-text';
+    textEl.textContent = def.label;
+    body.append(whoEl, textEl);
+
+    bubble.append(emoji, body);
+    this.el.emoteStage.append(bubble);
+    window.setTimeout(() => bubble.remove(), 2450);
+  }
+
+  // ------------------------------------------------------------ 外觀與靜音設定
+
+  private openCustomizeModal(): void {
+    this.renderCustomizationUi();
+    this.el.customizeModal.classList.remove('hidden');
+  }
+
+  private closeCustomizeModal(): void {
+    this.el.customizeModal.classList.add('hidden');
+  }
+
+  private updateMuteButton(): void {
+    const m = sound.isMuted();
+    this.el.toggleMute.textContent = m ? '🔇' : '🔊';
+    this.el.toggleMute.classList.toggle('muted', m);
+    this.el.toggleMute.setAttribute('aria-pressed', String(m));
+    this.el.toggleMute.title = m ? '目前靜音（點擊開啟音效）' : '音效已開啟（點擊靜音）';
+  }
+
+  private renderCustomizationUi(): void {
+    const tDef = themeDefOf(this.custom.theme);
+    const sDef = SKINS.find((s) => s.id === this.custom.skin) ?? SKINS[0];
+    this.el.profileAvatar.textContent = this.custom.avatar;
+    this.el.profileName.textContent = this.el.playerName.value.trim() || loadPlayerName() || '玩家';
+    this.el.profileTheme.textContent = `${tDef.name} · ${sDef.name}`;
+
+    this.el.themeGrid.replaceChildren(
+      ...THEMES.map((t) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `custom-choice${t.id === this.custom.theme ? ' active' : ''}`;
+        const sw = document.createElement('span');
+        sw.className = 'theme-swatches';
+        for (const c of t.swatches) {
+          const dot = document.createElement('span');
+          dot.style.background = c;
+          sw.append(dot);
+        }
+        const txt = document.createElement('span');
+        txt.className = 'custom-choice-text';
+        const b = document.createElement('b');
+        b.textContent = t.name;
+        const sm = document.createElement('small');
+        sm.textContent = t.tagline;
+        txt.append(b, sm);
+        btn.append(sw, txt);
+        btn.addEventListener('click', () => {
+          this.custom = saveCustomization({ theme: t.id });
+          applyThemeToDom(t.id);
+          this.renderCustomizationUi();
+          this.render();
+        });
+        return btn;
+      }),
+    );
+
+    this.el.skinGrid.replaceChildren(
+      ...SKINS.map((s) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `custom-choice${s.id === this.custom.skin ? ' active' : ''}`;
+        const txt = document.createElement('span');
+        txt.className = 'custom-choice-text';
+        const b = document.createElement('b');
+        b.textContent = s.name;
+        const sm = document.createElement('small');
+        sm.textContent = s.tagline;
+        txt.append(b, sm);
+        btn.append(txt);
+        btn.addEventListener('click', () => {
+          this.custom = saveCustomization({ skin: s.id });
+          this.renderCustomizationUi();
+          this.render();
+        });
+        return btn;
+      }),
+    );
+
+    this.el.avatarGrid.replaceChildren(
+      ...AVATARS.map((av) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `avatar-btn${av === this.custom.avatar ? ' active' : ''}`;
+        btn.textContent = av;
+        btn.addEventListener('click', () => {
+          this.custom = saveCustomization({ avatar: av });
+          this.renderCustomizationUi();
+          this.refresh();
+        });
+        return btn;
+      }),
+    );
+  }
 }
 
 export function mount(): Controller {
@@ -1458,6 +2097,14 @@ export function mount(): Controller {
     seatsBlock: pick('seatsBlock'),
     nameBlock: pick('nameBlock'),
     startGame: pick<HTMLButtonElement>('startGame'),
+    startMatch: pick<HTMLButtonElement>('startMatch'),
+    pickMatch: pick<HTMLButtonElement>('pickMatch'),
+    matchBar: pick('matchBar'),
+    matchText: pick('matchText'),
+    matchElapsed: pick('matchElapsed'),
+    matchNotify: pick<HTMLButtonElement>('matchNotify'),
+    matchEnter: pick<HTMLButtonElement>('matchEnter'),
+    matchCancel: pick<HTMLButtonElement>('matchCancel'),
     joinBlock: pick('joinBlock'),
     orLine: pick('orLine'),
     inviteUrl: pick('inviteUrl'),
@@ -1480,6 +2127,21 @@ export function mount(): Controller {
     leaveRoom: pick<HTMLButtonElement>('leaveRoom'),
     netStatus: pick('netStatus'),
     netNotice: pick('netNotice'),
+    openCustomize: pick<HTMLButtonElement>('openCustomize'),
+    toggleMute: pick<HTMLButtonElement>('toggleMute'),
+    profileAvatar: pick('profileAvatar'),
+    profileName: pick('profileName'),
+    profileTheme: pick('profileTheme'),
+    profileCustomize: pick<HTMLButtonElement>('profileCustomize'),
+    emoteToggle: pick<HTMLButtonElement>('emoteToggle'),
+    emotePicker: pick('emotePicker'),
+    emoteStage: pick('emoteStage'),
+    customizeModal: pick('customizeModal'),
+    customizeBackdrop: pick('customizeBackdrop'),
+    closeCustomize: pick<HTMLButtonElement>('closeCustomize'),
+    themeGrid: pick('themeGrid'),
+    skinGrid: pick('skinGrid'),
+    avatarGrid: pick('avatarGrid'),
   });
 }
 

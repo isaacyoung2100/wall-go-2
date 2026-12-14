@@ -455,3 +455,24 @@ describe('房號重複使用時不會繼承舊棋譜', () => {
     s.dispose();
   });
 });
+
+describe('CloudSession 表情貼圖互動', () => {
+  it('一方發送表情貼圖，另一方會收到對應的 emote 資訊', async () => {
+    const store = new FakeStore();
+    const p0 = await host(store);
+    const code = p0.view().roomCode!;
+    const p1 = await guest(store, code);
+    await flush();
+
+    p0.sendEmote('laugh');
+    await flush();
+
+    expect(p1.view().emote).toMatchObject({ id: 'laugh', by: 0 });
+    p1.sendEmote('fire');
+    await flush();
+    expect(p0.view().emote).toMatchObject({ id: 'fire', by: 1 });
+
+    p0.dispose();
+    p1.dispose();
+  });
+});

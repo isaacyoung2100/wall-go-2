@@ -16,12 +16,24 @@ export interface SeatDoc {
   difficulty: string | null;
 }
 
+export interface EmoteDoc {
+  id: string;
+  by: number;
+  at: number;
+}
+
 export interface RoomDoc {
   setupId: string;
   hostId: string;
   seats: SeatDoc[];
   /** 已下的步數，等於 moves 子集合的文件數。用來做樂觀並行控制 */
   moveCount: number;
+  /** 快速配對佇列中的盤式 id；非公開配對或滿員離開佇列時為 '' 或省略 */
+  queue?: string;
+  /** 配對房主的最近心跳時間戳（Unix ms），用來濾掉已經離線的僵屍等待房 */
+  heartbeat?: number;
+  /** 最近一則房間內的互動表情貼圖 */
+  emote?: EmoteDoc;
 }
 
 export interface MoveDoc extends Move {
@@ -72,4 +84,6 @@ export interface RoomStore {
    * 對戰都會在資料庫裡永遠留下一筆文件，誰也清不掉，只會一直累積。
    */
   deleteRoom(code: string): Promise<void>;
+  /** 找正在公開配對中的同盤式房間（不一定每個實作都支援） */
+  findQueuedRooms?(setupId: string): Promise<Array<{ code: string; room: RoomDoc }>>;
 }
