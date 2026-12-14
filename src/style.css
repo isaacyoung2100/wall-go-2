@@ -1640,8 +1640,12 @@ button.wide {
  * 手機上進了對局就不該再捲動——戰況、棋盤、操作鈕要同時看得到，螢幕下緣
  * （拇指構得到的地方）留給操作列。開始畫面內容比一屏長，仍然要能捲，
  * 所以用 body.playing 當開關，由 showScreen() 切換，不是整個視窗一律套用。
+ *
+ * min-height: 660px 是刻意的門檻：頁首 37＋戰況條 115＋底部操作區 243 之後，
+ * 要再留給棋盤 240px（格子約 34px，手指點得準）才值得鎖一屏。再矮就寧可
+ * 回到整頁捲動——320x568 硬塞的話棋盤只剩 129px，一格 17px 根本點不到。
  */
-@media (max-width: 720px) {
+@media (max-width: 720px) and (min-height: 660px) {
   body.playing .app {
     height: 100dvh;
     min-height: 0;
@@ -1658,12 +1662,28 @@ button.wide {
   }
 
   body.playing .brand p,
+  body.playing .brand-sub,
   body.playing .piece-guide {
     display: none;
   }
 
+  /* 視窗可以比手機還窄（分割檢視、小視窗）。頁首是一列不換行，
+     字就得允許被擠掉而不是一個字一行——留「圍牆棋 II」，裝飾的
+     「WALL GO」先收起來。 */
+  body.playing .brand {
+    min-width: 0;
+  }
+
+  body.playing .brand > div {
+    min-width: 0;
+    overflow: hidden;
+  }
+
   body.playing .brand h1 {
     font-size: 17px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   body.playing .brand .mark {
@@ -1684,11 +1704,14 @@ button.wide {
     gap: 7px;
   }
 
-  /* 棋盤吃掉中間所有剩餘高度（resize() 會連高度一起算） */
+  /* 棋盤吃掉中間所有剩餘高度（resize() 會連高度一起算）。
+     min-height 一定要歸零——基礎樣式的 260px 保底在矮螢幕（例如 320x568）
+     會把棋盤撐出容器，蓋住上面的戰況條與下面的比分。 */
   body.playing .board-wrap {
     flex: 1;
     min-height: 0;
     padding: 2px;
+    overflow: hidden;
   }
 
   /* 面板貼著下緣變成操作區，本身不捲動 */
@@ -1735,9 +1758,16 @@ button.wide {
     display: none;
   }
 
+  /* 寧可折成兩排，也不要「重新開局」從詞中間斷成兩行 */
+  body.playing .buttons button,
+  body.playing .tool-btn {
+    white-space: nowrap;
+  }
+
   body.playing .buttons button {
-    min-width: 0;
-    padding: 10px 4px;
+    flex: 1 1 auto;
+    min-width: max-content;
+    padding: 10px 8px;
     font-size: 12.5px;
   }
 
