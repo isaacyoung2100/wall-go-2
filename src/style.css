@@ -1635,6 +1635,119 @@ button.wide {
   }
 }
 
+/* ---------------------------------------------------------- 手機直向：對局鎖成一屏 */
+/*
+ * 手機上進了對局就不該再捲動——戰況、棋盤、操作鈕要同時看得到，螢幕下緣
+ * （拇指構得到的地方）留給操作列。開始畫面內容比一屏長，仍然要能捲，
+ * 所以用 body.playing 當開關，由 showScreen() 切換，不是整個視窗一律套用。
+ */
+@media (max-width: 720px) {
+  body.playing .app {
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+    padding: 6px 10px 0;
+  }
+
+  /* 頁首壓成一列：方形／圓形的走法說明移到「規則速覽」裡看就好 */
+  body.playing .topbar {
+    flex-wrap: nowrap;
+    gap: 8px;
+    margin-bottom: 6px;
+    padding-bottom: 6px;
+  }
+
+  body.playing .brand p,
+  body.playing .piece-guide {
+    display: none;
+  }
+
+  body.playing .brand h1 {
+    font-size: 17px;
+  }
+
+  body.playing .brand .mark {
+    width: 30px;
+    height: 30px;
+  }
+
+  body.playing .layout {
+    gap: 8px;
+  }
+
+  body.playing .board-stage {
+    gap: 6px;
+  }
+
+  body.playing .stage-hud {
+    padding: 7px 11px;
+    gap: 7px;
+  }
+
+  /* 棋盤吃掉中間所有剩餘高度（resize() 會連高度一起算） */
+  body.playing .board-wrap {
+    flex: 1;
+    min-height: 0;
+    padding: 2px;
+  }
+
+  /* 面板貼著下緣變成操作區，本身不捲動 */
+  body.playing .panel {
+    flex: none;
+    gap: 7px;
+    overflow: visible;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  body.playing .panel .card {
+    padding: 9px 11px;
+  }
+
+  /* 底部只留「看得懂比分」跟「按得到按鈕」，解說文字收起來 */
+  body.playing .panel .card-primary .card-head,
+  body.playing .panel .card-primary .legend,
+  body.playing .panel .card-secondary .card-head {
+    display: none;
+  }
+
+  body.playing .territory-bar {
+    margin-bottom: 7px;
+  }
+
+  /* 比分改橫排；推估面積在窄螢幕讓位給名字與實分。
+     一列放兩人——四人局硬擠成四欄的話「牆 20」會被截掉，寧可折成兩排。 */
+  body.playing .scores {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  body.playing .score-row {
+    flex: 1 1 calc(50% - 3px);
+    min-width: 0;
+    grid-template-columns: 8px minmax(0, 1fr) auto;
+    gap: 6px;
+    padding: 6px 8px;
+    font-size: 12.5px;
+  }
+
+  body.playing .score-row .est {
+    display: none;
+  }
+
+  body.playing .buttons button {
+    min-width: 0;
+    padding: 10px 4px;
+    font-size: 12.5px;
+  }
+
+  /* 規則速覽展開時自己捲，不要把操作列推出畫面外 */
+  body.playing .panel .rules[open] {
+    max-height: 46dvh;
+    overflow-y: auto;
+  }
+}
+
 /* ---------------------------------------------------------- 快速配對狀態列 */
 
 .match-bar {

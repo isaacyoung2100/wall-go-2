@@ -233,6 +233,9 @@ export class Controller {
 
   private showScreen(next: Screen): void {
     this.screen = next;
+    // 手機直向只有「對局中」才把版面鎖成一屏不捲動：開始畫面比一屏長，要能捲。
+    // CSS 那邊靠 body.playing 當開關。
+    document.body.classList.toggle('playing', next === 'game');
     this.el.startView.classList.toggle('hidden', next === 'game');
     this.el.gameLayout.classList.toggle('hidden', next !== 'game');
     this.el.homeStep.classList.toggle('hidden', next !== 'home');
@@ -521,6 +524,9 @@ export class Controller {
 
     new ResizeObserver(() => this.scheduleResize()).observe(this.el.boardWrap);
     window.addEventListener('resize', () => this.scheduleResize());
+    // 網頁字體比首屏晚到，換上去會把文字區撐高或縮矮，棋盤可用高度跟著變。
+    // 冷啟動後馬上進對局的話，resize() 會算在舊的字體度量上，盤就偏小。
+    void document.fonts?.ready.then(() => this.scheduleResize());
     window.addEventListener('pagehide', () => void this.cancelMatch());
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) this.stopTitleBlink();
@@ -588,9 +594,13 @@ export class Controller {
     const availWidth = (wrap.parentElement?.clientWidth || 660) - pad;
     const availHeight = (wrap.clientHeight || 660) - pad;
     const wide = window.innerWidth >= 980;
-    const available = wide
-      ? Math.min(availWidth, availHeight, 720)
-      : Math.min(availWidth, 720);
+    // 手機直向對局時版面已鎖成一屏，棋盤必須連「剩餘高度」一起算，
+    // 否則會照寬度長出比可用空間更高的盤，把下方操作列擠出畫面。
+    const phone = window.innerWidth <= 720 && document.body.classList.contains('playing');
+    const available =
+      wide || phone
+        ? Math.min(availWidth, availHeight, 720)
+        : Math.min(availWidth, 720);
     this.layout = computeLayout(size, Math.max(240, available));
     const dpr = window.devicePixelRatio || 1;
     const { canvas } = this.el;
@@ -601,7 +611,8 @@ export class Controller {
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     // 上方指揮列與配對列至少保底 520px（或撐滿左欄），才不會在棋盤偏小時跟著縮成窄條、換行吃掉高度
-    const outerWidth = `${Math.max(520, this.layout.extent + 22)}px`;
+    // 手機上保底 520px 比螢幕還寬，改成跟著容器
+    const outerWidth = phone ? '100%' : `${Math.max(520, this.layout.extent + 22)}px`;
     this.el.turnBanner.style.maxWidth = outerWidth;
     this.el.matchBar.style.maxWidth = outerWidth;
 
