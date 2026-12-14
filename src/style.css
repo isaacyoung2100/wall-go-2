@@ -1635,6 +1635,54 @@ button.wide {
   }
 }
 
+/* ---------------------------------------------------------- 首頁戰績條 */
+/* 一局都沒下過時由 JS 加 .hidden——不拿「0 戰 0 勝」迎接新玩家 */
+.stats-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 14px;
+  padding: 10px 8px;
+  border-radius: var(--radius);
+  background: var(--card);
+  border: 1px solid var(--line);
+}
+
+.stat-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stat-cell b {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+.stat-cell small {
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* 結算卡的連勝徽章 */
+.result-streak {
+  margin-top: 2px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #b45309;
+  background: rgba(251, 191, 36, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.5);
+}
+
 /* ---------------------------------------------------------- 窄螢幕：頁首瘦身 */
 /*
  * 寬度一窄就該套用，跟高度無關。視窗可以比手機還窄（分割檢視、小視窗），

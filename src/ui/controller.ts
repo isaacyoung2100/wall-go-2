@@ -30,6 +30,8 @@ import type { MatchSnapshot } from '../session/matchmaker';
 import type { Session, SessionView } from '../session/types';
 import { lastMoveOf } from '../session/types';
 import { themeOf } from './theme';
+import { classifyGame, isNewRecord, loadStats, recordGame, saveStats, winRate } from './stats';
+import type { Stats } from './stats';
 import type { BoardLayout } from './layout';
 import { cellAtPoint, cellCenter, computeLayout, wallAtPoint, wallRect } from './layout';
 import { MOVE_ANIM_DURATION_MS, draw } from './render';
@@ -117,6 +119,7 @@ interface Elements {
   toggleMute: HTMLButtonElement;
   profileAvatar: HTMLElement;
   profileName: HTMLElement;
+  statsStrip: HTMLElement;
   profileTheme: HTMLElement;
   profileCustomize: HTMLButtonElement;
   emoteToggle: HTMLButtonElement;
@@ -172,6 +175,9 @@ export class Controller {
   /** 「自己跟電腦下」時由誰先出手 */
   private firstMove: 'me' | 'ai' = 'me';
   private rulesSignature = '';
+  private stats: Stats = loadStats();
+  /** 這局記完之後的連勝狀況，給結算卡用；開新局時清掉 */
+  private lastResult: { streak: number; record: boolean } | null = null;
   /** 對弈時長：從看到 turn 0（開局）算到終局。中途才加入線上房就不計時 */
   private clockStart: number | null = null;
   private clockEnd: number | null = null;
@@ -213,6 +219,7 @@ export class Controller {
     this.renderCustomizationUi();
     this.updateMuteButton();
     this.el.playerName.value = loadPlayerName();
+    this.renderStats();
     if (!navigator.share) {
       this.el.shareLink.classList.add('hidden');
       this.el.copyLink.classList.add('primary', 'wide');
@@ -851,11 +858,64 @@ export class Controller {
       // 只在 clockStart 是 null 時設的話，重新開局會沿用上一盤的起點。
       this.clockStart = Date.now();
       this.clockEnd = null;
+      this.lastResult = null;
       return;
     }
     if (view.game.finished && this.clockStart !== null && this.clockEnd === null) {
       this.clockEnd = Date.now();
+      // 這個分支每局只會進來一次（clockEnd 設了就不再進），拿來記戰績剛好
+      this.recordResult(view);
     }
+  }
+
+  /**
+   * 記一筆戰績。只記「我明確是哪一方」的對局：
+   * - 同一台裝置多人輪流 → 有兩個以上座位是我的，沒有單一的「我」，不記
+   * - 本機但混了其他真人座位 → 同上，不記
+   * 中途加入的線上房看不到 turn 0，clockStart 會是 null，根本不會走到這裡。
+   */
+  private recordResult(view: SessionView): void {
+    const verdict = classifyGame({
+      mode: view.mode,
+      seats: view.seats,
+      winners: winners(view.game),
+    });
+    if (!verdict) return;
+
+    const before = this.stats;
+    this.stats = recordGame(before, verdict.outcome, verdict.opponent);
+    saveStats(this.stats);
+    this.lastResult = {
+      streak: this.stats.streak,
+      record: isNewRecord(before, this.stats),
+    };
+    this.renderStats();
+  }
+
+  /** 首頁的戰績條。一局都沒下過就不顯示——不必拿 0 戰 0 勝迎接新玩家 */
+  private renderStats(): void {
+    const el = this.el.statsStrip;
+    if (this.stats.all.games === 0) {
+      el.classList.add('hidden');
+      return;
+    }
+    el.classList.remove('hidden');
+    const cell = (label: string, value: string): HTMLElement => {
+      const box = document.createElement('div');
+      box.className = 'stat-cell';
+      const v = document.createElement('b');
+      v.textContent = value;
+      const l = document.createElement('small');
+      l.textContent = label;
+      box.append(v, l);
+      return box;
+    };
+    el.replaceChildren(
+      cell('對局', `${this.stats.all.games}`),
+      cell('勝率', `${Math.round(winRate(this.stats.all) * 100)}%`),
+      cell('連勝', `${this.stats.streak}`),
+      cell('最高連勝', `${this.stats.bestStreak}`),
+    );
   }
 
   private elapsedText(): string | null {
@@ -1578,7 +1638,18 @@ export class Controller {
     again.textContent = '再來一局';
     again.addEventListener('click', () => this.session.reset());
 
-    card.append(title, line, meta, again);
+    // 連勝只在兩連勝以上才說——贏一場就喊「連勝 1」很怪
+    const streak = this.lastResult;
+    if (streak && streak.streak >= 2) {
+      const badge = document.createElement('div');
+      badge.className = 'result-streak';
+      badge.textContent = streak.record
+        ? `🔥 ${streak.streak} 連勝 · 新紀錄！`
+        : `🔥 ${streak.streak} 連勝`;
+      card.append(title, line, meta, badge, again);
+    } else {
+      card.append(title, line, meta, again);
+    }
     this.el.result.replaceChildren(card);
   }
 
@@ -2142,6 +2213,7 @@ export function mount(): Controller {
     toggleMute: pick<HTMLButtonElement>('toggleMute'),
     profileAvatar: pick('profileAvatar'),
     profileName: pick('profileName'),
+    statsStrip: pick('statsStrip'),
     profileTheme: pick('profileTheme'),
     profileCustomize: pick<HTMLButtonElement>('profileCustomize'),
     emoteToggle: pick<HTMLButtonElement>('emoteToggle'),
