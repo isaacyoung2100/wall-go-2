@@ -1635,6 +1635,60 @@ button.wide {
   }
 }
 
+/* ---------------------------------------------------------- 窄螢幕：頁首瘦身 */
+/*
+ * 寬度一窄就該套用，跟高度無關。視窗可以比手機還窄（分割檢視、小視窗），
+ * 這時 flex 會把品牌區壓到剩一個字寬，「圍牆棋」就直式換行了。
+ */
+@media (max-width: 720px) {
+  .topbar {
+    flex-wrap: nowrap;
+    gap: 8px;
+    margin-bottom: 8px;
+    padding-bottom: 8px;
+  }
+
+  /* 方形／圓形的走法是查閱型資訊，不是每一手都要看——
+     收進「規則速覽」就好，那裡本來就只寫目前盤式該寫的 */
+  .topbar .piece-guide,
+  .topbar .brand p,
+  .topbar .brand-sub {
+    display: none;
+  }
+
+  .topbar .brand {
+    min-width: 0;
+  }
+
+  .topbar .brand > div {
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .topbar .brand h1 {
+    font-size: 17px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .topbar .brand .mark {
+    width: 30px;
+    height: 30px;
+  }
+
+  /* 寧可折成兩排，也不要「重新開局」從詞中間斷成兩行 */
+  .buttons button,
+  .tool-btn {
+    white-space: nowrap;
+  }
+
+  .buttons button {
+    flex: 1 1 auto;
+    min-width: max-content;
+  }
+}
+
 /* ---------------------------------------------------------- 手機直向：對局鎖成一屏 */
 /*
  * 手機上進了對局就不該再捲動——戰況、棋盤、操作鈕要同時看得到，螢幕下緣
@@ -1653,42 +1707,9 @@ button.wide {
     padding: 6px 10px 0;
   }
 
-  /* 頁首壓成一列：方形／圓形的走法說明移到「規則速覽」裡看就好 */
   body.playing .topbar {
-    flex-wrap: nowrap;
-    gap: 8px;
     margin-bottom: 6px;
     padding-bottom: 6px;
-  }
-
-  body.playing .brand p,
-  body.playing .brand-sub,
-  body.playing .piece-guide {
-    display: none;
-  }
-
-  /* 視窗可以比手機還窄（分割檢視、小視窗）。頁首是一列不換行，
-     字就得允許被擠掉而不是一個字一行——留「圍牆棋 II」，裝飾的
-     「WALL GO」先收起來。 */
-  body.playing .brand {
-    min-width: 0;
-  }
-
-  body.playing .brand > div {
-    min-width: 0;
-    overflow: hidden;
-  }
-
-  body.playing .brand h1 {
-    font-size: 17px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  body.playing .brand .mark {
-    width: 30px;
-    height: 30px;
   }
 
   body.playing .layout {
@@ -1705,8 +1726,9 @@ button.wide {
   }
 
   /* 棋盤吃掉中間所有剩餘高度（resize() 會連高度一起算）。
-     min-height 一定要歸零——基礎樣式的 260px 保底在矮螢幕（例如 320x568）
-     會把棋盤撐出容器，蓋住上面的戰況條與下面的比分。 */
+     min-height 一定要歸零——基礎樣式的 260px 保底會把棋盤撐出容器，
+     蓋住上面的戰況條與下面的比分。overflow 是保險：萬一 rAF 被節流、
+     畫布還沒跟上，裁切也好過蓋住別人。 */
   body.playing .board-wrap {
     flex: 1;
     min-height: 0;
@@ -1758,15 +1780,7 @@ button.wide {
     display: none;
   }
 
-  /* 寧可折成兩排，也不要「重新開局」從詞中間斷成兩行 */
-  body.playing .buttons button,
-  body.playing .tool-btn {
-    white-space: nowrap;
-  }
-
   body.playing .buttons button {
-    flex: 1 1 auto;
-    min-width: max-content;
     padding: 10px 8px;
     font-size: 12.5px;
   }
