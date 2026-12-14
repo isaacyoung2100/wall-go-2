@@ -198,12 +198,3 @@ export function saveStats(stats: Stats): void {
     // 無痕模式或配額滿了都會丟——戰績不是關鍵資料，記不起來就算了
   }
 }
-
-export function clearStats(): void {
-  if (typeof localStorage === 'undefined') return;
-  try {
-    localStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // 同上
-  }
-}
