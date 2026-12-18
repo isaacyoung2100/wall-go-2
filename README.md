@@ -274,8 +274,9 @@ src/ui/         Canvas 繪製、版面幾何、外觀客製化、表情貼圖、
 server/         WebSocket 房間伺服器（與前端共用 src/engine 和 src/ai）
 docs/           架構總覽、各模組說明與設計決策紀錄
 firestore.rules Firestore 權限規則
+public/         分享預覽圖 og.png、App 圖示、manifest、service worker（可加到主畫面、離線跟電腦下）
 tests/          182 項測試
-scripts/        dev 啟動器、AI 量測腳本、三人開局搜尋腳本
+scripts/        dev 啟動器、AI 量測腳本、三人開局搜尋腳本；brand/ 是預覽圖與圖示的原稿
 ```
 
 UI 完全不直接碰遊戲狀態，一律透過 `Session` 介面；本機對局與線上對局因此共用同一套畫面與互動邏輯。

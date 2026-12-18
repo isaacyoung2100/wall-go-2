@@ -7,7 +7,11 @@
 
 ## 模組檔案
 
-- `controller.ts`：單一入口控制器，管理 `Screen`（`'home' | 'setup' | 'lobby' | 'game'`）、指針互動、動畫迴圈、快速配對橋接與通知。
+- `controller.ts`：單一入口控制器，管理 `Screen`（`'home' | 'setup' | 'lobby' | 'game'`）、指針互動、動畫迴圈、快速配對橋接。
+- `elements.ts`：`Elements` 介面與 `collectElements()`；啟動時一次查齊所有 DOM 元素，少一個就直接報錯。
+- `widgets.ts`：不依賴棋局狀態的小元件（走法膠囊、棋子圖示、色點、座位標籤、棋子名稱）。
+- `customize-panel.ts`：「造型」面板與靜音按鈕的畫面；狀態仍由 `Controller` 保管，選擇透過 `onPick` 回報。
+- `match-alert.ts`：配對成功時分頁在背景就閃標題並發系統通知（`MatchAlert`）。
 - `render.ts`：純 Canvas 繪製（棋盤外框／座標／凹槽、四種棋子造型、牆壁高亮、破牆虛線預覽、移動動畫、粒子爆裂、漂浮 `+N` 分數）。
 - `layout.ts`：棋盤幾何計算與點擊命中（`computeLayout`、`cellAtPoint`、`wallAtPoint`）。
 - `setup-cards.ts`：繪製兩組（II 與原版）附 7×7 迷你 SVG 縮圖的可折疊盤式選擇卡。
@@ -25,6 +29,8 @@
    - `max-width: 720px`：**只看寬度**的瘦身（收起走法膠囊與裝飾字「WALL GO」、標題不換行、按鈕不斷詞）。視窗可能比手機還窄（分割檢視），這組規則在任何高度都要生效。
    - `max-width: 720px` **且** `min-height: 660px`：才鎖一屏（面板變底部操作區、比分橫排、`env(safe-area-inset-bottom)`）。660 是算出來的門檻，理由見 DECISIONS。
 4. **哪些對局算進戰績**：由 `stats.ts` 的 `classifyGame()` 判定，不是由畫面決定。只記「恰好一個座位是我的」對局——同一台裝置多人輪流沒有單一的「我」。詳見 DECISIONS。
+
+5. **PWA 與分享預覽**：`public/sw.js` 只在正式版註冊（`main.ts` 看 `import.meta.env.PROD`）。頁面先走網路、斷線才用快取；`assets/` 帶雜湊的檔案直接用快取；Firestore、Firebase SDK、WebSocket 一律不經手。`index.html` 的 `og:*` 讓 `?room=` 邀請連結貼到 LINE／Discord 時有預覽卡，`og:image` 必須是絕對網址。預覽圖與圖示由 `scripts/brand/render.ps1` 從 `card.html` 截圖產生。
 
 ## 注意事項（排版與瀏覽器踩坑）
 

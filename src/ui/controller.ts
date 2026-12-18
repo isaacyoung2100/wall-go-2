@@ -39,99 +39,15 @@ import type { BoardView, MoveAnimation, Particle, ScorePopup } from './render';
 import { mountSetupCards } from './setup-cards';
 import type { SetupPickerHandle } from './setup-cards';
 import * as sound from './sound';
-import {
-  AVATARS,
-  SKINS,
-  THEMES,
-  applyThemeToDom,
-  loadCustomization,
-  saveCustomization,
-  themeDefOf,
-} from './customize';
+import { applyThemeToDom, loadCustomization, saveCustomization } from './customize';
 import type { Customization } from './customize';
 import { EMOTES, emoteById, pickAiReaction } from './emotes';
+import { collectElements } from './elements';
+import { MatchAlert } from './match-alert';
+import { renderCustomizePanel, renderMuteButton } from './customize-panel';
+import { dot, guidePill, kindName, makeTokenIcon, seatBadge } from './widgets';
+import type { Elements } from './elements';
 
-interface Elements {
-  app: HTMLElement;
-  pieceGuide: HTMLElement;
-  turnBanner: HTMLElement;
-  stepFlow: HTMLElement;
-  draftTray: HTMLElement;
-  canvas: HTMLCanvasElement;
-  boardWrap: HTMLElement;
-  status: HTMLElement;
-  hint: HTMLElement;
-  breakWall: HTMLButtonElement;
-  turnCounter: HTMLElement;
-  territoryBar: HTMLElement;
-  scores: HTMLElement;
-  setupPicker: HTMLElement;
-  seats: HTMLElement;
-  newGame: HTMLButtonElement;
-  undo: HTMLButtonElement;
-  influence: HTMLButtonElement;
-  result: HTMLElement;
-  gameLayout: HTMLElement;
-  startView: HTMLElement;
-  homeStep: HTMLElement;
-  setupStep: HTMLElement;
-  lobbyStep: HTMLElement;
-  pickOnline: HTMLButtonElement;
-  pickLocal: HTMLButtonElement;
-  pickAi: HTMLButtonElement;
-  backHome: HTMLButtonElement;
-  setupTitle: HTMLElement;
-  setupSub: HTMLElement;
-  seatsBlock: HTMLElement;
-  nameBlock: HTMLElement;
-  startGame: HTMLButtonElement;
-  startMatch: HTMLButtonElement;
-  pickMatch: HTMLButtonElement;
-  matchBar: HTMLElement;
-  matchText: HTMLElement;
-  matchElapsed: HTMLElement;
-  matchNotify: HTMLButtonElement;
-  matchEnter: HTMLButtonElement;
-  matchCancel: HTMLButtonElement;
-  joinBlock: HTMLElement;
-  orLine: HTMLElement;
-  inviteUrl: HTMLElement;
-  shareLink: HTMLButtonElement;
-  lobbySeats: HTMLElement;
-  gameRoom: HTMLElement;
-  gameRoomCode: HTMLElement;
-  gameCopyLink: HTMLButtonElement;
-  gameLeave: HTMLButtonElement;
-  backMenu: HTMLButtonElement;
-  rulesList: HTMLElement;
-  rulesFoot: HTMLElement;
-  firstMoveRow: HTMLElement;
-  playerName: HTMLInputElement;
-  createRoom: HTMLButtonElement;
-  joinCode: HTMLInputElement;
-  joinRoom: HTMLButtonElement;
-  roomCode: HTMLElement;
-  copyLink: HTMLButtonElement;
-  leaveRoom: HTMLButtonElement;
-  netStatus: HTMLElement;
-  netNotice: HTMLElement;
-  openCustomize: HTMLButtonElement;
-  toggleMute: HTMLButtonElement;
-  profileAvatar: HTMLElement;
-  profileName: HTMLElement;
-  statsStrip: HTMLElement;
-  profileTheme: HTMLElement;
-  profileCustomize: HTMLButtonElement;
-  emoteToggle: HTMLButtonElement;
-  emotePicker: HTMLElement;
-  emoteStage: HTMLElement;
-  customizeModal: HTMLElement;
-  customizeBackdrop: HTMLElement;
-  closeCustomize: HTMLButtonElement;
-  themeGrid: HTMLElement;
-  skinGrid: HTMLElement;
-  avatarGrid: HTMLElement;
-}
 
 type Screen = 'home' | 'setup' | 'lobby' | 'game';
 
@@ -184,9 +100,9 @@ export class Controller {
   private matchmaker: Matchmaker | null = null;
   private matchTick: number | null = null;
   private matchAutoTimer: number | null = null;
-  private titleBlinkTimer: number | null = null;
   private resizeRaf: number | null = null;
-  private readonly baseTitle = document.title;
+  /** 配對成功時，分頁在背景就閃標題並發系統通知 */
+  private readonly matchAlert = new MatchAlert();
   private custom: Customization;
   private particles: Particle[] = [];
   private popups: ScorePopup[] = [];
@@ -536,7 +452,7 @@ export class Controller {
     void document.fonts?.ready.then(() => this.scheduleResize());
     window.addEventListener('pagehide', () => void this.cancelMatch());
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) this.stopTitleBlink();
+      if (!document.hidden) this.matchAlert.stop();
     });
   }
 
@@ -1060,7 +976,7 @@ export class Controller {
     const seat = view.seats[game.current];
     const soleSeat = seat?.mine && view.seats.filter((x) => x.mine).length === 1;
     const turnLabel = soleSeat ? '輪到你' : `${this.nameOf(view, game.current)} 的回合`;
-    this.el.status.replaceChildren(this.dot(activeTheme.base), document.createTextNode(` ${turnLabel}`));
+    this.el.status.replaceChildren(dot(activeTheme.base), document.createTextNode(` ${turnLabel}`));
     this.el.hint.textContent = this.hintFor(view, seat?.kind);
   }
 
@@ -1074,26 +990,15 @@ export class Controller {
     this.el.pieceGuide.replaceChildren();
     if (isSequel) {
       this.el.pieceGuide.append(
-        this.guidePill('square', '方形', '直走 1–2 格（不可轉彎）'),
-        this.guidePill('circle', '圓形', '走 1 格可轉 90°（可到斜角）'),
+        guidePill('square', '方形', '直走 1–2 格（不可轉彎）'),
+        guidePill('circle', '圓形', '走 1 格可轉 90°（可到斜角）'),
       );
     } else {
-      this.el.pieceGuide.append(this.guidePill('circle', '原版棋子', '移動 0–2 格（可轉彎／原地）· 每人 20 牆'));
+      this.el.pieceGuide.append(guidePill('circle', '原版棋子', '移動 0–2 格（可轉彎／原地）· 每人 20 牆'));
     }
   }
 
-  private guidePill(shape: 'square' | 'circle', title: string, desc: string): HTMLElement {
-    const pill = document.createElement('div');
-    pill.className = 'guide-pill';
-    const icon = document.createElement('span');
-    icon.className = `token-icon ${shape}`;
-    const text = document.createElement('span');
-    const bold = document.createElement('b');
-    bold.textContent = title;
-    text.append(bold, document.createTextNode(` ${desc}`));
-    pill.append(icon, text);
-    return pill;
-  }
+
 
   /**
    * 棋盤正上方的「開場布子匣」：
@@ -1122,7 +1027,7 @@ export class Controller {
     const slots = document.createElement('span');
     slots.className = 'draft-slots';
     order.forEach((player, i) => {
-      const token = this.makeTokenIcon(player, game.config.draftKinds?.[i] ?? CLASSIC, true, i === game.turn);
+      const token = makeTokenIcon(player, game.config.draftKinds?.[i] ?? CLASSIC, true, i === game.turn);
       token.classList.add(i < game.turn ? 'draft-done' : i === game.turn ? 'draft-now' : 'draft-todo');
       slots.append(token);
     });
@@ -1222,14 +1127,7 @@ export class Controller {
     this.el.stepFlow.replaceChildren(...nodes);
   }
 
-  private makeTokenIcon(player: number, kind: number, dashed: boolean, nextUp = false): HTMLSpanElement {
-    const el = document.createElement('span');
-    const shape = kind === SQUARE ? 'square' : 'circle';
-    el.className = `token-icon ${shape}${dashed ? ' dashed' : ''}${nextUp ? ' next-up' : ''}`;
-    el.style.setProperty('--token-color', themeOf(player).base);
-    el.title = `${dashed ? '待布子：' : '盤上：'}${kindName(kind)}`;
-    return el;
-  }
+
 
   private renderBreakButton(view: SessionView): void {
     const game = view.game;
@@ -1288,12 +1186,7 @@ export class Controller {
     this.el.territoryBar.replaceChildren(...nodes);
   }
 
-  private dot(color: string): HTMLSpanElement {
-    const el = document.createElement('span');
-    el.className = 'dot';
-    el.style.background = color;
-    return el;
-  }
+
 
   private nameOf(view: SessionView, index: number): string {
     const seat = view.seats[index];
@@ -1363,7 +1256,7 @@ export class Controller {
             : this.nameOf(view, index);
       who.append(document.createTextNode(labelText));
 
-      const badgeText = this.seatBadge(seat.kind, seat.difficulty);
+      const badgeText = seatBadge(seat.kind, seat.difficulty);
       if (badgeText) {
         const badge = document.createElement('small');
         badge.textContent = badgeText;
@@ -1394,7 +1287,7 @@ export class Controller {
       tokenRow.className = 'player-tokens';
       const placedCells = pawnsOf(game, index).sort((a, b) => game.kind[b] - game.kind[a]);
       for (const cell of placedCells) {
-        tokenRow.append(this.makeTokenIcon(index, game.kind[cell], false));
+        tokenRow.append(makeTokenIcon(index, game.kind[cell], false));
       }
       let unplacedCount = 0;
       if (draftingNow(game)) {
@@ -1402,7 +1295,7 @@ export class Controller {
           if (game.config.draftOrder[i] !== index) continue;
           unplacedCount++;
           const k = game.config.draftKinds?.[i] ?? CLASSIC;
-          tokenRow.append(this.makeTokenIcon(index, k, true));
+          tokenRow.append(makeTokenIcon(index, k, true));
         }
       }
       if (unplacedCount > 0) {
@@ -1424,17 +1317,12 @@ export class Controller {
       guess.title = '依目前距離推估的最終領地';
       guess.textContent = `~${est[index] ?? 0}`;
 
-      row.replaceChildren(this.dot(theme.base), whoCol, num, guess);
+      row.replaceChildren(dot(theme.base), whoCol, num, guess);
       this.el.scores.append(row);
     });
   }
 
-  private seatBadge(kind: string, difficulty?: Difficulty): string {
-    if (kind === 'ai') return `電腦·${AI_PROFILES[difficulty ?? 'normal'].label}`;
-    if (kind === 'remote') return '線上';
-    if (kind === 'open') return '空位';
-    return '';
-  }
+
 
   private renderSeats(view: SessionView): void {
     const signature = [
@@ -1459,7 +1347,7 @@ export class Controller {
       name.className = 'seat-name';
       name.textContent = seat.mine && view.mode === 'online' ? `${seat.label}（你）` : seat.label;
       if (seat.kind === 'human' && !seat.connected) name.textContent += '（離線）';
-      id.append(this.dot(themeOf(index).base), name);
+      id.append(dot(themeOf(index).base), name);
       if (index === 0) {
         const first = document.createElement('span');
         first.className = 'seat-first';
@@ -1567,7 +1455,7 @@ export class Controller {
         name.textContent = '等待玩家加入…';
         name.classList.add('waiting');
       }
-      id.append(this.dot(themeOf(index).base), name);
+      id.append(dot(themeOf(index).base), name);
       row.append(id);
 
       if (occupied) {
@@ -1698,7 +1586,7 @@ export class Controller {
       window.clearTimeout(this.matchAutoTimer);
       this.matchAutoTimer = null;
     }
-    this.stopTitleBlink();
+    this.matchAlert.stop();
     const mm = this.matchmaker;
     this.matchmaker = null;
     if (mm) await mm.cancel();
@@ -1708,7 +1596,7 @@ export class Controller {
   private onMatchChange(snap: MatchSnapshot): void {
     if (snap.status === 'matched') {
       sound.playMatchChime();
-      this.notifyMatched();
+      this.matchAlert.notify();
       if (this.matchAutoTimer === null) {
         this.matchAutoTimer = window.setTimeout(() => this.enterMatchedRoom(), 2500);
       }
@@ -1725,7 +1613,7 @@ export class Controller {
       window.clearTimeout(this.matchAutoTimer);
       this.matchAutoTimer = null;
     }
-    this.stopTitleBlink();
+    this.matchAlert.stop();
 
     const code = this.matchmaker?.consumeMatchedCode() ?? null;
     this.matchmaker = null;
@@ -1746,44 +1634,6 @@ export class Controller {
       /* 瀏覽器拒絕或不支援時維持靜默 */
     }
     this.renderMatchBar();
-  }
-
-  private notifyMatched(): void {
-    if (typeof document !== 'undefined' && document.hidden) {
-      this.startTitleBlink();
-    }
-    if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.hidden) {
-      try {
-        const n = new Notification('圍牆棋配對成功！', {
-          body: '對手已就緒，點此立刻進入對戰',
-          tag: 'wallgo-match',
-        });
-        n.onclick = () => {
-          window.focus();
-          n.close();
-        };
-      } catch {
-        /* 部份手機瀏覽器不允許直接 new Notification，改依賴音效與分頁標題閃爍 */
-      }
-    }
-  }
-
-  private startTitleBlink(): void {
-    if (this.titleBlinkTimer !== null) return;
-    let on = true;
-    document.title = `【配對成功！】${this.baseTitle}`;
-    this.titleBlinkTimer = window.setInterval(() => {
-      on = !on;
-      document.title = on ? `【配對成功！】${this.baseTitle}` : `【對手來了！】${this.baseTitle}`;
-    }, 900);
-  }
-
-  private stopTitleBlink(): void {
-    if (this.titleBlinkTimer !== null) {
-      window.clearInterval(this.titleBlinkTimer);
-      this.titleBlinkTimer = null;
-    }
-    document.title = this.baseTitle;
   }
 
   private renderMatchBar(): void {
@@ -2056,180 +1906,24 @@ export class Controller {
   }
 
   private updateMuteButton(): void {
-    const m = sound.isMuted();
-    this.el.toggleMute.textContent = m ? '🔇' : '🔊';
-    this.el.toggleMute.classList.toggle('muted', m);
-    this.el.toggleMute.setAttribute('aria-pressed', String(m));
-    this.el.toggleMute.title = m ? '目前靜音（點擊開啟音效）' : '音效已開啟（點擊靜音）';
+    renderMuteButton(this.el.toggleMute);
   }
 
   private renderCustomizationUi(): void {
-    const tDef = themeDefOf(this.custom.theme);
-    const sDef = SKINS.find((s) => s.id === this.custom.skin) ?? SKINS[0];
-    this.el.profileAvatar.textContent = this.custom.avatar;
-    this.el.profileName.textContent = this.el.playerName.value.trim() || loadPlayerName() || '玩家';
-    this.el.profileTheme.textContent = `${tDef.name} · ${sDef.name}`;
-
-    this.el.themeGrid.replaceChildren(
-      ...THEMES.map((t) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `custom-choice${t.id === this.custom.theme ? ' active' : ''}`;
-        const sw = document.createElement('span');
-        sw.className = 'theme-swatches';
-        for (const c of t.swatches) {
-          const dot = document.createElement('span');
-          dot.style.background = c;
-          sw.append(dot);
-        }
-        const txt = document.createElement('span');
-        txt.className = 'custom-choice-text';
-        const b = document.createElement('b');
-        b.textContent = t.name;
-        const sm = document.createElement('small');
-        sm.textContent = t.tagline;
-        txt.append(b, sm);
-        btn.append(sw, txt);
-        btn.addEventListener('click', () => {
-          this.custom = saveCustomization({ theme: t.id });
-          applyThemeToDom(t.id);
-          this.renderCustomizationUi();
-          this.render();
-        });
-        return btn;
-      }),
-    );
-
-    this.el.skinGrid.replaceChildren(
-      ...SKINS.map((s) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `custom-choice${s.id === this.custom.skin ? ' active' : ''}`;
-        const txt = document.createElement('span');
-        txt.className = 'custom-choice-text';
-        const b = document.createElement('b');
-        b.textContent = s.name;
-        const sm = document.createElement('small');
-        sm.textContent = s.tagline;
-        txt.append(b, sm);
-        btn.append(txt);
-        btn.addEventListener('click', () => {
-          this.custom = saveCustomization({ skin: s.id });
-          this.renderCustomizationUi();
-          this.render();
-        });
-        return btn;
-      }),
-    );
-
-    this.el.avatarGrid.replaceChildren(
-      ...AVATARS.map((av) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `avatar-btn${av === this.custom.avatar ? ' active' : ''}`;
-        btn.textContent = av;
-        btn.addEventListener('click', () => {
-          this.custom = saveCustomization({ avatar: av });
-          this.renderCustomizationUi();
-          this.refresh();
-        });
-        return btn;
-      }),
-    );
+    const playerName = this.el.playerName.value.trim() || loadPlayerName() || '玩家';
+    renderCustomizePanel(this.el, this.custom, playerName, (patch) => {
+      this.custom = saveCustomization(patch);
+      if (patch.theme) applyThemeToDom(patch.theme);
+      this.renderCustomizationUi();
+      // 頭像會出現在記分板等 HUD，要整個 refresh；主題與棋子造型重畫棋盤就夠
+      if (patch.avatar) this.refresh();
+      else this.render();
+    });
   }
+
 }
 
 export function mount(): Controller {
-  const pick = <T extends HTMLElement>(id: string): T => {
-    const node = document.getElementById(id);
-    if (!node) throw new Error(`missing element: #${id}`);
-    return node as T;
-  };
-  return new Controller({
-    app: pick('app'),
-    pieceGuide: pick('pieceGuide'),
-    turnBanner: pick('turnBanner'),
-    stepFlow: pick('stepFlow'),
-    draftTray: pick('draftTray'),
-    canvas: pick<HTMLCanvasElement>('board'),
-    boardWrap: pick('boardWrap'),
-    status: pick('status'),
-    hint: pick('hint'),
-    breakWall: pick<HTMLButtonElement>('breakWall'),
-    turnCounter: pick('turnCounter'),
-    territoryBar: pick('territoryBar'),
-    scores: pick('scores'),
-    setupPicker: pick('setupPicker'),
-    seats: pick('seats'),
-    newGame: pick<HTMLButtonElement>('newGame'),
-    undo: pick<HTMLButtonElement>('undo'),
-    influence: pick<HTMLButtonElement>('influence'),
-    result: pick('result'),
-    gameLayout: pick('gameLayout'),
-    startView: pick('startView'),
-    homeStep: pick('homeStep'),
-    setupStep: pick('setupStep'),
-    lobbyStep: pick('lobbyStep'),
-    pickOnline: pick<HTMLButtonElement>('pickOnline'),
-    pickLocal: pick<HTMLButtonElement>('pickLocal'),
-    pickAi: pick<HTMLButtonElement>('pickAi'),
-    backHome: pick<HTMLButtonElement>('backHome'),
-    setupTitle: pick('setupTitle'),
-    setupSub: pick('setupSub'),
-    seatsBlock: pick('seatsBlock'),
-    nameBlock: pick('nameBlock'),
-    startGame: pick<HTMLButtonElement>('startGame'),
-    startMatch: pick<HTMLButtonElement>('startMatch'),
-    pickMatch: pick<HTMLButtonElement>('pickMatch'),
-    matchBar: pick('matchBar'),
-    matchText: pick('matchText'),
-    matchElapsed: pick('matchElapsed'),
-    matchNotify: pick<HTMLButtonElement>('matchNotify'),
-    matchEnter: pick<HTMLButtonElement>('matchEnter'),
-    matchCancel: pick<HTMLButtonElement>('matchCancel'),
-    joinBlock: pick('joinBlock'),
-    orLine: pick('orLine'),
-    inviteUrl: pick('inviteUrl'),
-    shareLink: pick<HTMLButtonElement>('shareLink'),
-    lobbySeats: pick('lobbySeats'),
-    gameRoom: pick('gameRoom'),
-    gameRoomCode: pick('gameRoomCode'),
-    gameCopyLink: pick<HTMLButtonElement>('gameCopyLink'),
-    gameLeave: pick<HTMLButtonElement>('gameLeave'),
-    backMenu: pick<HTMLButtonElement>('backMenu'),
-    rulesList: pick('rulesList'),
-    rulesFoot: pick('rulesFoot'),
-    firstMoveRow: pick('firstMoveRow'),
-    playerName: pick<HTMLInputElement>('playerName'),
-    createRoom: pick<HTMLButtonElement>('createRoom'),
-    joinCode: pick<HTMLInputElement>('joinCode'),
-    joinRoom: pick<HTMLButtonElement>('joinRoom'),
-    roomCode: pick('roomCode'),
-    copyLink: pick<HTMLButtonElement>('copyLink'),
-    leaveRoom: pick<HTMLButtonElement>('leaveRoom'),
-    netStatus: pick('netStatus'),
-    netNotice: pick('netNotice'),
-    openCustomize: pick<HTMLButtonElement>('openCustomize'),
-    toggleMute: pick<HTMLButtonElement>('toggleMute'),
-    profileAvatar: pick('profileAvatar'),
-    profileName: pick('profileName'),
-    statsStrip: pick('statsStrip'),
-    profileTheme: pick('profileTheme'),
-    profileCustomize: pick<HTMLButtonElement>('profileCustomize'),
-    emoteToggle: pick<HTMLButtonElement>('emoteToggle'),
-    emotePicker: pick('emotePicker'),
-    emoteStage: pick('emoteStage'),
-    customizeModal: pick('customizeModal'),
-    customizeBackdrop: pick('customizeBackdrop'),
-    closeCustomize: pick<HTMLButtonElement>('closeCustomize'),
-    themeGrid: pick('themeGrid'),
-    skinGrid: pick('skinGrid'),
-    avatarGrid: pick('avatarGrid'),
-  });
+  return new Controller(collectElements());
 }
 
-function kindName(kind: number | undefined): string {
-  if (kind === SQUARE) return '方形棋子';
-  if (kind === CIRCLE) return '圓形棋子';
-  return '棋子';
-}

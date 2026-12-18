@@ -190,7 +190,8 @@ describe('AI 對局強度', () => {
     return state;
   }
 
-  it('AI 對隨機走子應該壓倒性獲勝', () => {
+  // 要完整下 10 局，單機約 5–8 秒；vitest 5 會照實計時，所以明確給比預設 5 秒寬的上限
+  it('AI 對隨機走子應該壓倒性獲勝', { timeout: 30_000 }, () => {
     let wins = 0;
     let games = 0;
     const margins: number[] = [];

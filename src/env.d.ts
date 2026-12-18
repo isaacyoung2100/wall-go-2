@@ -12,6 +12,8 @@ interface ImportMetaEnv {
   readonly VITE_FIREBASE_EMULATOR?: string;
   /** '1' 時啟用同裝置分頁之間的試玩模式，見 src/net/demo-store.ts */
   readonly VITE_WALLGO_DEMO?: string;
+  /** vite build 時為 true（開發與測試時沒有） */
+  readonly PROD?: boolean;
 }
 
 interface ImportMeta {

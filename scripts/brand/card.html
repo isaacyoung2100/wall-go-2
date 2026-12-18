@@ -1,0 +1,92 @@
+<!doctype html>
+<!--
+  分享預覽圖與 App 圖示的原稿。用 Edge 無頭模式截圖產生 public/ 底下的 PNG：
+    powershell -File scripts/brand/render.ps1
+  ?icon=1 → 只畫盤面（正方形圖示用）；?mask=1 → 圖示四周留安全區（Android maskable）
+-->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<style>
+  :root { --bg: #f6efe6; --card: #fffaf3; --ink: #2a201b; --dim: #736055; --blue: #0284c7; --pink: #db2777; --wall: #6b4a35; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1200px; height: 630px; overflow: hidden; }
+  body {
+    font-family: 'Noto Sans TC', 'Microsoft JhengHei', 'PingFang TC', sans-serif;
+    background:
+      radial-gradient(circle at 15% 20%, rgba(244, 114, 182, .22), transparent 45%),
+      radial-gradient(circle at 90% 85%, rgba(56, 189, 248, .18), transparent 45%),
+      var(--bg);
+    color: var(--ink);
+    display: flex; align-items: center; gap: 56px; padding: 0 72px;
+  }
+  .text { flex: 1; }
+  .tag { display: inline-block; font-weight: 800; color: #fff; background: var(--pink); border-radius: 10px; padding: 4px 14px; font-size: 26px; letter-spacing: .08em; }
+  h1 { font-size: 92px; font-weight: 900; letter-spacing: .04em; line-height: 1.1; margin: 18px 0 6px; }
+  h1 small { font-size: 40px; color: var(--dim); font-weight: 800; letter-spacing: .12em; display: block; }
+  .rule { font-size: 34px; font-weight: 700; margin: 22px 0 28px; }
+  .rule b { color: var(--pink); }
+  .modes { display: flex; flex-wrap: wrap; gap: 10px; }
+  .modes span { font-size: 24px; font-weight: 700; background: var(--card); border: 2px solid rgba(108,72,48,.16); border-radius: 999px; padding: 8px 18px; }
+  .board {
+    --n: 7; --cell: 62px; --gap: 6px;
+    position: relative; flex: none;
+    width: calc(var(--n) * var(--cell) + (var(--n) + 1) * var(--gap));
+    height: calc(var(--n) * var(--cell) + (var(--n) + 1) * var(--gap));
+    background: #ead8c2; border-radius: 22px; padding: var(--gap);
+    display: grid; grid-template-columns: repeat(var(--n), var(--cell)); gap: var(--gap);
+    box-shadow: 0 24px 60px rgba(108,72,48,.25), inset 0 2px 0 rgba(255,255,255,.6);
+  }
+  .cell { background: var(--card); border-radius: 10px; position: relative; }
+  .cell.tb { background: #d9eef9; }
+  .cell.tp { background: #fbe0ee; }
+  .piece { position: absolute; inset: 11px; }
+  .piece.sq { border-radius: 9px; }
+  .piece.ci { border-radius: 50%; }
+  .piece.b { background: var(--blue); box-shadow: 0 4px 0 #01628f; }
+  .piece.p { background: var(--pink); box-shadow: 0 4px 0 #a51d5b; }
+  .wall { position: absolute; background: var(--wall); border-radius: 4px; }
+  body.icon { padding: 0; justify-content: center; background: var(--bg); width: 512px; height: 512px; }
+  body.icon .text { display: none; }
+  body.icon .board { --cell: 64px; --gap: 5px; transform: scale(1.03); }
+  body.mask .board { transform: scale(.78); }
+  html.icon { width: 512px; height: 512px; }
+</style>
+</head>
+<body>
+  <div class="text">
+    <span class="tag">II</span>
+    <h1>圍牆棋<small>WALL GO</small></h1>
+    <p class="rule">移動一步 · 蓋一道牆 · <b>圈地決勝</b></p>
+    <div class="modes"><span>和朋友線上對戰</span><span>同一台輪流下</span><span>跟電腦下</span></div>
+  </div>
+  <div class="board" id="board"></div>
+<script>
+  const q = new URLSearchParams(location.search);
+  if (q.get('icon')) { document.body.classList.add('icon'); document.documentElement.classList.add('icon'); }
+  if (q.get('mask')) document.body.classList.add('mask');
+  const N = 7, CELL = 62, GAP = 6;
+  // 圈好的領地：藍在左上、粉在右下
+  const terr = { '0,0': 'tb', '0,1': 'tb', '1,0': 'tb', '1,1': 'tb', '5,5': 'tp', '5,6': 'tp', '6,5': 'tp', '6,6': 'tp' };
+  const pieces = { '1,1': 'b sq', '3,2': 'b ci', '5,5': 'p ci', '2,4': 'p sq' };
+  const board = document.getElementById('board');
+  for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+    const el = document.createElement('div');
+    el.className = 'cell ' + (terr[`${r},${c}`] || '');
+    if (pieces[`${r},${c}`]) { const p = document.createElement('div'); p.className = 'piece ' + pieces[`${r},${c}`]; el.append(p); }
+    board.append(el);
+  }
+  // 牆：[r, c, 'h'|'v']，h 是格子 (r,c) 下緣、v 是右緣
+  const walls = [[1,0,'h'],[1,1,'h'],[0,1,'v'],[1,1,'v'], [4,5,'h'],[4,6,'h'],[5,4,'v'],[6,4,'v'], [2,3,'v'],[3,2,'h']];
+  const cs = getComputedStyle(board);
+  const cell = parseFloat(cs.getPropertyValue('--cell')), gap = parseFloat(cs.getPropertyValue('--gap'));
+  for (const [r, c, d] of walls) {
+    const w = document.createElement('div'); w.className = 'wall';
+    const x = gap + c * (cell + gap), y = gap + r * (cell + gap);
+    if (d === 'h') Object.assign(w.style, { left: `${x - 2}px`, top: `${y + cell + gap / 2 - 4}px`, width: `${cell + 4}px`, height: '8px' });
+    else Object.assign(w.style, { left: `${x + cell + gap / 2 - 4}px`, top: `${y - 2}px`, width: '8px', height: `${cell + 4}px` });
+    board.append(w);
+  }
+</script>
+</body>
+</html>

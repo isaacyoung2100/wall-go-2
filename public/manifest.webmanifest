@@ -1,0 +1,16 @@
+{
+  "name": "圍牆棋 Wall Go II",
+  "short_name": "圍牆棋",
+  "description": "移動一步、蓋一道牆、圈地決勝。可以和朋友線上對戰、同一台輪流下，或跟電腦下。",
+  "lang": "zh-Hant",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f6efe6",
+  "theme_color": "#f6efe6",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
