@@ -22,6 +22,9 @@ export interface CloudOptions {
 const CODE_ATTEMPTS = 8;
 /** 電腦思考前的停頓，讓對手看得出來「它正在下」而不是瞬間跳一步 */
 const AI_THINK_DELAY_MS = 450;
+/** 電腦的棋送不出去（斷線）時，隔多久再試：從這個值開始每次加倍，到上限為止 */
+const AI_RETRY_MIN_MS = 2_000;
+const AI_RETRY_MAX_MS = 30_000;
 
 /**
  * 用即時資料庫（Firestore）而不是自架伺服器的連線對局。
@@ -48,6 +51,19 @@ export class CloudSession extends BaseSession {
   private optimistic: Move | null = null;
   private status = '連線中…';
   private notice: string | null = null;
+  /**
+   * 寫入失敗的訊息（多半是斷線）。跟 notice 分開放，因為 notice 每次重播棋譜都會被清掉，
+   * 而這個要留到下一次寫入成功、或資料庫推來新棋步為止。
+   */
+  private sendError: string | null = null;
+  /**
+   * 這間房已經不能用了（房間被關閉、進不去、連不上）。設了就不會再被清掉。
+   *
+   * 不能只放在 notice：房間被刪的時候棋譜也跟著清空，緊接著進來的那次重播會把 notice 洗掉，
+   * 畫面上就只剩「等待對手出手…」，沒有人知道房間其實已經沒了。
+   */
+  private fatal: string | null = null;
+  private aiRetryMs = 0;
   private disposed = false;
   private unsubs: Array<() => void> = [];
   private aiTimer: ReturnType<typeof setTimeout> | null = null;
@@ -147,14 +163,18 @@ export class CloudSession extends BaseSession {
         );
         // 資料庫是權威的，樂觀套用的那一步到此功成身退
         this.optimistic = null;
+        this.sendError = null;
         this.rebuild();
       }),
     );
   }
 
   private fail(message: string): void {
+    this.fatal = message;
     this.notice = message;
     this.status = message;
+    if (this.aiTimer !== null) clearTimeout(this.aiTimer);
+    this.aiTimer = null;
     this.emit();
   }
 
@@ -164,13 +184,13 @@ export class CloudSession extends BaseSession {
     const moves = this.optimistic ? [...this.serverMoves, this.optimistic] : this.serverMoves;
     try {
       this.game = replay({ setupId: this.setupId, moves });
-      this.notice = null;
+      this.notice = this.fatal;
     } catch (err) {
-      this.notice = `棋譜無法重播：${(err as Error).message}`;
+      this.notice = this.fatal ?? `棋譜無法重播：${(err as Error).message}`;
     }
-    this.status = this.describeStatus();
+    this.status = this.fatal ?? this.describeStatus();
     this.emit();
-    this.maybeRunAi();
+    if (!this.fatal) this.maybeRunAi();
   }
 
   private get ready(): boolean {
@@ -212,18 +232,57 @@ export class CloudSession extends BaseSession {
       this.aiRunning = true;
       const result = chooseMove(this.game, { profile: AI_PROFILES[difficulty] });
       this.aiRunning = false;
-      if (result) void this.push(result.move, at);
-    }, AI_THINK_DELAY_MS);
+      if (result) void this.push(result.move, at, true);
+    }, AI_THINK_DELAY_MS + this.aiRetryMs);
   }
 
-  /** 把一步接上棋譜；被別人搶先時不覆蓋，等資料庫推新狀態過來就好 */
-  private async push(move: Move, at: number): Promise<void> {
+  /**
+   * 把一步接上棋譜；被別人搶先時不覆蓋，等資料庫推新狀態過來就好。
+   *
+   * 寫入本身失敗（斷線、逾時）時一定要把樂觀套用的那一步收回來：不收的話，自己的畫面
+   * 顯示「已經下了、等對手」，對手那邊卻根本沒收到，兩邊就這樣互等到有人重新整理。
+   */
+  private async push(move: Move, at: number, fromAi = false): Promise<void> {
     if (!this.code) return;
-    const ok = await this.store.appendMove(this.code, at, move, this.me);
-    if (!ok && !this.disposed) {
+    let ok: boolean;
+    try {
+      ok = await this.store.appendMove(this.code, at, move, this.me);
+    } catch {
+      if (this.disposed) return;
+      this.optimistic = null;
+      if (fromAi) {
+        // 電腦的棋由房主代送，沒有人會去重按，所以自己隔一陣子再試，間隔逐次拉長
+        this.aiRetryMs = Math.min(AI_RETRY_MAX_MS, Math.max(AI_RETRY_MIN_MS, this.aiRetryMs * 2));
+        this.sendError = '連線不穩，電腦的這一步還沒送出去，會自動再試';
+      } else {
+        this.sendError = '這一步沒有送出去（連線不穩），請再下一次';
+      }
+      this.rebuild();
+      return;
+    }
+    if (this.disposed) return;
+    this.aiRetryMs = 0;
+    this.sendError = null;
+    if (!ok) {
       this.optimistic = null;
       this.rebuild();
     }
+  }
+
+  /** 改房間設定的寫入：失敗時講出來，不要讓人以為按了沒反應是自己的問題 */
+  private write(work: Promise<unknown>, what: string): void {
+    work.then(
+      () => {
+        if (this.disposed || !this.sendError) return;
+        this.sendError = null;
+        this.emit();
+      },
+      () => {
+        if (this.disposed) return;
+        this.sendError = `${what}沒有送出去（連線不穩），請再試一次`;
+        this.emit();
+      },
+    );
   }
 
   // ------------------------------------------------------------ Session 介面
@@ -251,9 +310,11 @@ export class CloudSession extends BaseSession {
       thinking: !myTurnNow && !this.game.finished,
       canUndo: false,
       canConfigure: this.isHost && this.game.turn === 0,
+      host: this.isHost,
+      closed: this.fatal !== null,
       roomCode: this.code,
       netStatus: this.status,
-      notice: this.notice,
+      notice: this.notice ?? this.sendError,
       emote: this.room?.emote ?? null,
     };
   }
@@ -266,7 +327,7 @@ export class CloudSession extends BaseSession {
   }
 
   submit(move: Move): void {
-    if (!this.ready || this.game.finished) return;
+    if (this.fatal || !this.ready || this.game.finished) return;
     if (this.mySeat !== this.game.current) return;
     if (!isLegalMove(this.game, move)) return;
     const at = this.serverMoves.length;
@@ -287,7 +348,7 @@ export class CloudSession extends BaseSession {
       this.emit();
       return;
     }
-    void this.store.resetMoves(this.code);
+    this.write(this.store.resetMoves(this.code), '重新開局');
   }
 
   setSetup(id: string): void {
@@ -297,7 +358,7 @@ export class CloudSession extends BaseSession {
     const seats: SeatDoc[] = Array.from({ length: players }, (_, i) =>
       old[i] ?? { kind: 'open' as const, owner: null, name: '', difficulty: null },
     );
-    void this.store.updateRoom(this.code, { setupId: id, seats });
+    this.write(this.store.updateRoom(this.code, { setupId: id, seats }), '換盤式');
   }
 
   setSeat(index: number, kind: 'human' | 'ai' | 'open', difficulty?: Difficulty): void {
@@ -308,11 +369,27 @@ export class CloudSession extends BaseSession {
       kind === 'ai'
         ? { kind: 'ai', owner: null, name: '電腦', difficulty: difficulty ?? 'normal' }
         : { kind: 'open', owner: null, name: '', difficulty: null };
-    void this.store.updateRoom(this.code, { seats });
+    this.write(this.store.updateRoom(this.code, { seats }), '座位設定');
   }
 
   leave(): void {
     this.dispose();
+  }
+
+  /**
+   * 離開時把座位讓出來，留在房裡的人才看得到「有人離開了」，房主也才能把空位補成電腦。
+   *
+   * 只在「主動離開」時做（dispose 是使用者按了離開房間、或換去別的模式）。
+   * 直接關分頁、斷線都不會走到這裡——那些情況座位照樣留著，重新整理或再開連結就回到原位。
+   *
+   * 房主獨自一人、還沒下過棋的房間會整間刪掉（見 deleteIfAbandoned），不必另外讓座。
+   */
+  private releaseMySeat(): void {
+    const code = this.code;
+    const room = this.room;
+    if (!code || !room || this.mySeat < 0) return;
+    if (!room.seats.some((s) => s.owner === this.me)) return;
+    void this.store.releaseSeat(code, this.me).catch(() => {});
   }
 
   /**
@@ -329,18 +406,20 @@ export class CloudSession extends BaseSession {
    * 失敗就算了（例如舊版規則還沒放行刪除）——房間留著頂多是佔一點空間，
    * 為了清垃圾而讓「離開房間」這個動作失敗或卡住才是本末倒置。
    */
-  private deleteIfAbandoned(): void {
+  private deleteIfAbandoned(): boolean {
     const code = this.code;
     const room = this.room;
-    if (!code || !room || !this.isHost) return;
-    if (this.serverMoves.length > 0) return;
-    if (room.seats.some((s) => s.owner !== null && s.owner !== this.me)) return;
+    if (!code || !room || !this.isHost) return false;
+    if (this.serverMoves.length > 0) return false;
+    if (room.seats.some((s) => s.owner !== null && s.owner !== this.me)) return false;
     void this.store.deleteRoom(code).catch(() => {});
+    return true;
   }
 
   override dispose(): void {
+    if (this.disposed) return;
     // 要趕在把狀態清掉之前判斷，不然就不知道自己是不是房主了
-    this.deleteIfAbandoned();
+    if (!this.deleteIfAbandoned()) this.releaseMySeat();
     this.disposed = true;
     if (this.aiTimer !== null) clearTimeout(this.aiTimer);
     this.aiTimer = null;

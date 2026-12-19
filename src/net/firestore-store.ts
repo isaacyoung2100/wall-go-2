@@ -55,6 +55,9 @@ export interface FirebaseConfig {
   /**
    * 指向本機模擬器，例如 'localhost'。設了就不會碰到真正的專案，
    * 本機開發與自動化測試都用這個，免得把測試資料寫進線上資料庫。
+   *
+   * 預設連 Firestore 8080、Auth 9099。那兩個埠被別的模擬器佔走時可以寫成
+   * 'localhost:8180:9199'（主機:Firestore 埠:Auth 埠）。
    */
   emulatorHost?: string;
 }
@@ -77,6 +80,16 @@ export function firebaseConfigFromEnv(): FirebaseConfig | null {
   };
 }
 
+/** 'localhost' 或 'localhost:8180:9199' → 主機與兩個埠 */
+export function parseEmulator(spec: string): { host: string; firestorePort: number; authPort: number } {
+  const [host, fsPort, authPort] = spec.split(':');
+  const port = (text: string | undefined, fallback: number): number => {
+    const n = Number(text);
+    return Number.isInteger(n) && n > 0 && n < 65536 ? n : fallback;
+  };
+  return { host: host || 'localhost', firestorePort: port(fsPort, 8080), authPort: port(authPort, 9099) };
+}
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
 
@@ -93,31 +106,41 @@ export class FirestoreStore implements RoomStore {
   private fs: Any = null;
   private db: Any = null;
   private uid = '';
+  private emulatorWired = false;
 
   constructor(private readonly config: FirebaseConfig) {}
 
   /** 第一次用到才載入 SDK 並匿名登入 */
   private ready(): Promise<void> {
-    this.readyPromise ??= (async () => {
-      const [app, auth, firestore] = await Promise.all([
-        import(/* @vite-ignore */ `${SDK}firebase-app.js`),
-        import(/* @vite-ignore */ `${SDK}firebase-auth.js`),
-        import(/* @vite-ignore */ `${SDK}firebase-firestore.js`),
-      ]);
-      const instance = app.initializeApp(this.config as Any);
-      const authInstance = auth.getAuth(instance);
-      const db = firestore.getFirestore(instance);
-      const host = this.config.emulatorHost;
-      if (host) {
-        auth.connectAuthEmulator(authInstance, `http://${host}:9099`, { disableWarnings: true });
-        firestore.connectFirestoreEmulator(db, host, 8080);
-      }
-      const cred = await auth.signInAnonymously(authInstance);
-      this.uid = cred.user.uid;
-      this.fs = firestore;
-      this.db = db;
-    })();
+    this.readyPromise ??= this.connect().catch((err) => {
+      // 失敗的結果不能留著：離線時打開過一次（SDK 載不下來），之後網路回來了
+      // 也會一直拿到同一個失敗，要重新整理頁面才能連線。清掉，下次呼叫重新試。
+      this.readyPromise = null;
+      throw err;
+    });
     return this.readyPromise;
+  }
+
+  private async connect(): Promise<void> {
+    const [app, auth, firestore] = await Promise.all([
+      import(/* @vite-ignore */ `${SDK}firebase-app.js`),
+      import(/* @vite-ignore */ `${SDK}firebase-auth.js`),
+      import(/* @vite-ignore */ `${SDK}firebase-firestore.js`),
+    ]);
+    // 上一次試到一半失敗的話 app 已經建過了，再建一次會丟 duplicate-app
+    const instance = app.getApps().length ? app.getApp() : app.initializeApp(this.config as Any);
+    const authInstance = auth.getAuth(instance);
+    const db = firestore.getFirestore(instance);
+    if (this.config.emulatorHost && !this.emulatorWired) {
+      const emu = parseEmulator(this.config.emulatorHost);
+      auth.connectAuthEmulator(authInstance, `http://${emu.host}:${emu.authPort}`, { disableWarnings: true });
+      firestore.connectFirestoreEmulator(db, emu.host, emu.firestorePort);
+      this.emulatorWired = true;
+    }
+    const cred = await auth.signInAnonymously(authInstance);
+    this.uid = cred.user.uid;
+    this.fs = firestore;
+    this.db = db;
   }
 
   private roomRef(code: string): Any {
@@ -186,10 +209,14 @@ export class FirestoreStore implements RoomStore {
     let cancelled = false;
     void this.ready().then(() => {
       if (cancelled) return;
-      stop = this.fs.onSnapshot(this.roomRef(code), (snap: Any) => {
-        cb(snap.exists() ? (snap.data() as RoomDoc) : null);
-      });
-    });
+      stop = this.fs.onSnapshot(
+        this.roomRef(code),
+        (snap: Any) => {
+          cb(snap.exists() ? (snap.data() as RoomDoc) : null);
+        },
+        (err: unknown) => console.error('房間訂閱中斷', code, err),
+      );
+    }, (err) => console.error('連不上資料庫', err));
     return () => {
       cancelled = true;
       stop?.();
@@ -202,10 +229,14 @@ export class FirestoreStore implements RoomStore {
     void this.ready().then(() => {
       if (cancelled) return;
       const q = this.fs.query(this.movesRef(code), this.fs.orderBy('i'));
-      stop = this.fs.onSnapshot(q, (snap: Any) => {
-        cb(snap.docs.map((d: Any) => d.data() as MoveDoc));
-      });
-    });
+      stop = this.fs.onSnapshot(
+        q,
+        (snap: Any) => {
+          cb(snap.docs.map((d: Any) => d.data() as MoveDoc));
+        },
+        (err: unknown) => console.error('棋譜訂閱中斷', code, err),
+      );
+    }, (err) => console.error('連不上資料庫', err));
     return () => {
       cancelled = true;
       stop?.();
@@ -247,6 +278,24 @@ export class FirestoreStore implements RoomStore {
       seat = open;
     });
     return seat;
+  }
+
+  async releaseSeat(code: string, clientId: string): Promise<void> {
+    await this.ready();
+    const ref = this.roomRef(code);
+    await this.fs.runTransaction(this.db, async (tx: Any) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists()) return;
+      const seats = (snap.data().seats ?? []) as SeatDoc[];
+      const mine = seats.findIndex((s) => s.owner === clientId);
+      if (mine < 0) return;
+      seats[mine] = { kind: 'open', owner: null, name: '', difficulty: null };
+      tx.update(ref, {
+        seats,
+        updatedAt: this.fs.serverTimestamp(),
+        expiresAt: daysFromNow(ROOM_IDLE_DAYS),
+      });
+    });
   }
 
   async appendMove(code: string, expectedIndex: number, move: Move, by: string): Promise<boolean> {

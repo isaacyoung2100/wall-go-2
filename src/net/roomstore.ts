@@ -73,6 +73,14 @@ export interface RoomStore {
    * 回傳座位編號，沒有空位時回傳 -1。
    */
   claimSeat(code: string, clientId: string, name: string): Promise<number>;
+  /**
+   * 把自己的座位讓出來（變回空位），跟 claimSeat 一樣必須不可分割。
+   *
+   * 沒有這個的話，離開的人會一直佔著位子：三人配對有人中途取消，房間就永遠湊不滿；
+   * 對局中有人按了「離開房間」，其他人只會看到「等待對手出手…」等到天荒地老。
+   * 不在房裡、或房間已經不存在都算成功（結果一樣：我不在裡面）。
+   */
+  releaseSeat(code: string, clientId: string): Promise<void>;
   /** 改房間設定（換盤式、改座位）。棋譜不透過這裡動 */
   updateRoom(code: string, patch: Partial<RoomDoc>): Promise<void>;
   /** 清空棋譜，重新開局 */

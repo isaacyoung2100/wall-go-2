@@ -4,13 +4,13 @@
 
 網頁版領地圍地棋（取材自《魔鬼的計謀》第三季續作「牆壁圍棋 II」與原版第二季規則，純實作規則、不使用任何節目品牌素材）。支援單機人機對戰、同機多人輪流、私人邀請碼跨裝置連線、Firestore 公開快速配對（排隊期間先打電腦熱身）、表情貼圖互動、多主題外觀客製化與本機戰績統計。
 
-目前整體完成度約 **85%**（核心規則、AI、連線、配對、桌機與手機直向介面、戰績皆已完成，並有 182 項自動化測試），剩下的是 **Capacitor 封裝上架 Android Google Play**（上架總進度追蹤不在這個 repo：它橫跨多個專案，且含未公開的時程與費用，放在另一個私有 repo 的 `docs/ANDROID_RELEASE_TRACKER.md`，本機同層的 `../side-projects/`）。
+目前整體完成度約 **85%**（核心規則、AI、連線、配對、桌機與手機直向介面、戰績皆已完成，並有 196 項自動化測試），剩下的是 **Capacitor 封裝上架 Android Google Play**（上架總進度追蹤不在這個 repo：它橫跨多個專案，且含未公開的時程與費用，放在另一個私有 repo 的 `docs/ANDROID_RELEASE_TRACKER.md`，本機同層的 `../side-projects/`）。
 
 ## 技術堆疊
 
 - **語言與建置**：TypeScript 5、Vite 6、esbuild（打包伺服器）
 - **畫面與音效**：原生 DOM + HTML5 Canvas 2D、純 Web Audio API 合成音效（零外部圖片或音檔相依）
-- **測試**：Vitest（`tests/`，共 182 項單元與整合測試）
+- **測試**：Vitest（`tests/`，共 196 項單元與整合測試）
 - **連線後端（二選一）**：
   1. **Firebase Firestore + 匿名驗證**（透過 `gstatic.com` 動態載入 SDK v13.4.0，搭配 `firestore.rules`，零伺服器部署於 GitHub Pages）
   2. **自架 WebSocket 伺服器**（`server/index.ts`、`server/rooms.ts`，權威式驗證）
@@ -51,7 +51,7 @@
   ```bash
   npm run typecheck
   npm run build        # 產出 dist/ 與 dist-server/index.mjs
-  npm test             # 跑全部 182 項測試
+  npm test             # 跑全部 196 項測試
   ```
 - **雲端 Firestore 環境變數**（僅列名稱，值請勿寫入版控）：
   - `VITE_FIREBASE_API_KEY`、`VITE_FIREBASE_PROJECT_ID`、`VITE_FIREBASE_APP_ID`

@@ -10,6 +10,28 @@ import type { MoveDoc, RoomDoc, RoomStore, SeatDoc } from './roomstore';
  */
 const PREFIX = 'wallgo.demo.';
 const CHANNEL = 'wallgo-demo';
+const TAB_ID_KEY = 'wallgo.demo.tabId';
+
+/**
+ * 每個分頁一個身分，存在 sessionStorage（重新整理還在，另開分頁就是另一個人）。
+ *
+ * 一般的 clientId 存在 localStorage，同一個瀏覽器的所有分頁共用——對真正的連線對戰
+ * 這是對的（重新整理、換分頁都回到原位），但試玩模式的玩法正是「開兩個分頁互打」，
+ * 共用身分的話第二個分頁會被當成同一個人：加入房間拿回房主的座位、配對時跳過自己開的房，
+ * 永遠配不到。
+ */
+function tabIdentity(): string {
+  try {
+    let id = sessionStorage.getItem(TAB_ID_KEY);
+    if (!id) {
+      id = `tab-${crypto.randomUUID()}`;
+      sessionStorage.setItem(TAB_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    return `tab-${Math.random().toString(36).slice(2)}`;
+  }
+}
 
 type Listener = () => void;
 
@@ -61,6 +83,12 @@ export class DemoStore implements RoomStore {
     return () => this.listeners.delete(cb);
   }
 
+  private readonly tabId = tabIdentity();
+
+  async identity(): Promise<string> {
+    return this.tabId;
+  }
+
   async createRoom(code: string, room: RoomDoc): Promise<boolean> {
     if (this.read<RoomDoc>(`room.${code}`)) return false;
     this.write(`room.${code}`, room);
@@ -95,6 +123,16 @@ export class DemoStore implements RoomStore {
     }
     this.write(`room.${code}`, nextRoom);
     return open;
+  }
+
+  async releaseSeat(code: string, clientId: string): Promise<void> {
+    const room = this.read<RoomDoc>(`room.${code}`);
+    if (!room) return;
+    const mine = room.seats.findIndex((s) => s.owner === clientId);
+    if (mine < 0) return;
+    const seats: SeatDoc[] = room.seats.map((s) => ({ ...s }));
+    seats[mine] = { kind: 'open', owner: null, name: '', difficulty: null };
+    this.write(`room.${code}`, { ...room, seats });
   }
 
   async appendMove(code: string, expectedIndex: number, move: Move, by: string): Promise<boolean> {

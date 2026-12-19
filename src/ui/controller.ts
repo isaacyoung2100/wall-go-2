@@ -405,6 +405,10 @@ export class Controller {
       if (ev.key === 'Enter') this.el.joinRoom.click();
     });
     this.el.leaveRoom.addEventListener('click', () => this.leaveRoom());
+    this.el.gameFillAi.addEventListener('click', () => {
+      const open = this.session.view().seats.find((s) => s.kind === 'open');
+      if (open) this.session.setSeat(open.index, 'ai');
+    });
     this.el.gameLeave.addEventListener('click', () => this.leaveRoom());
     this.el.copyLink.addEventListener('click', () => this.copyInvite(this.el.copyLink));
     this.el.gameCopyLink.addEventListener('click', () => this.copyInvite(this.el.gameCopyLink));
@@ -1196,8 +1200,12 @@ export class Controller {
   }
 
   private hintFor(view: SessionView, kind: string | undefined): string {
+    if (view.closed) return '這間房已經不能用了 —— 按「離開房間」回到選單';
     if (view.mode === 'online' && view.roomCode && view.seats.some((s) => s.kind === 'open')) {
-      return '有人離開了 —— 把邀請連結再傳一次，或把空位改成電腦';
+      // 只有房主能把空位補成電腦（電腦由房主的瀏覽器代跑）
+      return view.host
+        ? '有人離開了 —— 把邀請連結再傳一次，或按右邊的「空位由電腦遞補」'
+        : '有人離開了 —— 把邀請連結再傳一次，等對方回來';
     }
     if (kind === 'ai') return '電腦思考中…';
     if (kind === 'remote') return '等待對手出手…';
@@ -1328,6 +1336,7 @@ export class Controller {
     const signature = [
       view.mode,
       view.canConfigure,
+      view.host,
       ...view.seats.map((s) => [s.kind, s.label, s.difficulty, s.mine, s.connected].join(',')),
     ].join('|');
     if (signature === this.seatSignature) return;
@@ -1389,7 +1398,7 @@ export class Controller {
               { value: 'ai', label: '電腦' },
             ],
             seat.kind === 'ai' ? 'ai' : 'open',
-            !view.canConfigure,
+            !(view.canConfigure || view.host),
             (v) => this.session.setSeat(index, v as 'open' | 'ai'),
           );
           top.append(seg);
@@ -1434,6 +1443,15 @@ export class Controller {
     }
     this.el.netStatus.textContent = view.netStatus ?? '';
     if (view.notice) this.showNotice(view.notice);
+    // 有人中途離開：座位設定在開始畫面，對局中按不到，所以給房主一顆直接補電腦的按鈕
+    const canFill = this.screen === 'game' && !!code && !!view.host && view.seats.some((s) => s.kind === 'open');
+    this.el.gameFillAi.classList.toggle('hidden', !canFill);
+    // 對局畫面看不到開始畫面的那一則，所以這裡另外顯示；訊息消失時也要跟著收起來
+    const inGame = this.screen === 'game' ? view.notice : null;
+    const wasShown = !this.el.gameNotice.classList.contains('hidden');
+    this.el.gameNotice.textContent = inGame ?? '';
+    this.el.gameNotice.classList.toggle('hidden', !inGame);
+    if (wasShown !== !!inGame) this.scheduleResize();
     if (this.screen === 'lobby') this.renderLobbySeats(view);
   }
 
@@ -1471,7 +1489,7 @@ export class Controller {
               { value: 'ai', label: '電腦' },
             ],
             seat.kind === 'ai' ? 'ai' : 'open',
-            !view.canConfigure,
+            !(view.canConfigure || view.host),
             (v) => this.session.setSeat(index, v as 'open' | 'ai'),
           ),
         );

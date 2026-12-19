@@ -476,3 +476,156 @@ describe('CloudSession 表情貼圖互動', () => {
     p1.dispose();
   });
 });
+
+describe('連線不穩時不會讓兩邊互等', () => {
+  it('棋步送不出去：收回那一步、講清楚，網路回來後再下一次就成功', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+
+    store.offline = true;
+    const move = legalMoves(a.view().game)[0];
+    a.submit(move);
+    await flush();
+
+    // 以前：畫面顯示「已經下了、等對手」，對手那邊卻沒收到，兩邊就這樣卡住
+    expect(store.movesOf(code)).toHaveLength(0);
+    expect(a.view().game.history).toHaveLength(0);
+    expect(a.view().game.current).toBe(0);
+    expect(a.view().thinking).toBe(false);
+    expect(a.view().notice).toMatch(/沒有送出去/);
+    expect(b.view().game.history).toHaveLength(0);
+
+    store.offline = false;
+    a.submit(move);
+    await flush();
+    expect(store.movesOf(code)).toHaveLength(1);
+    expect(b.view().game.history).toHaveLength(1);
+    expect(a.view().notice).toBeNull();
+    a.dispose();
+    b.dispose();
+  });
+
+  it('電腦的棋送不出去：房主的瀏覽器會自己再試，不會一直狂送', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    a.setSeat(1, 'ai', 'easy');
+    await flush();
+    a.submit(legalMoves(a.view().game)[0]);
+    await flush();
+    expect(store.movesOf(code)).toHaveLength(1);
+
+    store.offline = true;
+    await new Promise((r) => setTimeout(r, 900));
+    const tries = store.appendCalls;
+    expect(store.movesOf(code)).toHaveLength(1);
+    expect(a.view().notice).toMatch(/自動再試/);
+    // 失敗後要隔 2 秒以上才重試；900 毫秒內只會試一次
+    expect(tries).toBe(2);
+
+    store.offline = false;
+    await new Promise((r) => setTimeout(r, 2_800));
+    expect(store.movesOf(code).length).toBeGreaterThanOrEqual(2);
+    expect(a.view().notice).toBeNull();
+    a.dispose();
+  }, 10_000);
+
+  it('重新開局送不出去也會講，不會像按了沒反應', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    store.offline = true;
+    a.reset();
+    await flush();
+    expect(a.view().notice).toMatch(/重新開局沒有送出去/);
+    store.offline = false;
+    a.reset();
+    await flush();
+    expect(a.view().notice).toBeNull();
+    a.dispose();
+  });
+});
+
+describe('有人離開房間', () => {
+  it('客人按離開：座位空出來，房主看得到、可以補成電腦繼續下', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+    a.submit(legalMoves(a.view().game)[0]);
+    await flush();
+    expect(a.view().seats[1].kind).toBe('remote');
+
+    b.dispose();
+    await flush();
+    expect(store.roomOf(code)!.seats[1]).toMatchObject({ kind: 'open', owner: null });
+    expect(a.view().seats[1].kind).toBe('open');
+    expect(a.view().host).toBe(true);
+    // 棋譜還在：補上電腦就接著下
+    expect(store.movesOf(code)).toHaveLength(1);
+    a.setSeat(1, 'ai', 'easy');
+    await new Promise((r) => setTimeout(r, 900));
+    expect(store.movesOf(code).length).toBeGreaterThanOrEqual(2);
+    a.dispose();
+  });
+
+  it('離開的人用同一個連結回來，會坐回空出來的位子', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+    b.dispose();
+    await flush();
+    const again = await guest(store, code);
+    await flush();
+    expect(again.view().seats[1].mine).toBe(true);
+    expect(a.view().seats.every((s) => s.kind !== 'open')).toBe(true);
+    a.dispose();
+    again.dispose();
+  });
+
+  it('進不去的人（房間已滿）離開時不會動到別人的座位', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    const c = await guest(store, code, 'guest-2', '第三人');
+    await flush();
+    c.dispose();
+    await flush();
+    expect(store.roomOf(code)!.seats.map((s) => s.owner)).toEqual(['host-1', 'guest-1']);
+    a.dispose();
+    b.dispose();
+  });
+});
+
+describe('房間被關閉', () => {
+  it('對局中房間消失：一直看得到原因，也不能再下棋', async () => {
+    const store = new FakeStore();
+    const a = await host(store);
+    const code = a.view().roomCode!;
+    const b = await guest(store, code);
+    await flush();
+    a.submit(legalMoves(a.view().game)[0]);
+    await flush();
+
+    // 刪房會連棋譜一起清掉；以前緊接著的那次重播會把「房間已經被關閉」洗掉
+    await store.deleteRoom(code);
+    await flush();
+    expect(b.view().notice).toBe('房間已經被關閉');
+    expect(b.view().netStatus).toBe('房間已經被關閉');
+
+    const calls = store.appendCalls;
+    const mine = legalMoves(b.view().game)[0];
+    if (mine) b.submit(mine);
+    await flush();
+    expect(store.appendCalls).toBe(calls);
+    expect(b.view().notice).toBe('房間已經被關閉');
+    a.dispose();
+    b.dispose();
+  });
+});

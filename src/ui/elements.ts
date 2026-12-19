@@ -49,6 +49,7 @@ export interface Elements {
   lobbySeats: HTMLElement;
   gameRoom: HTMLElement;
   gameRoomCode: HTMLElement;
+  gameFillAi: HTMLButtonElement;
   gameCopyLink: HTMLButtonElement;
   gameLeave: HTMLButtonElement;
   backMenu: HTMLButtonElement;
@@ -64,6 +65,7 @@ export interface Elements {
   leaveRoom: HTMLButtonElement;
   netStatus: HTMLElement;
   netNotice: HTMLElement;
+  gameNotice: HTMLElement;
   openCustomize: HTMLButtonElement;
   toggleMute: HTMLButtonElement;
   profileAvatar: HTMLElement;
@@ -137,6 +139,7 @@ export function collectElements(): Elements {
     lobbySeats: pick('lobbySeats'),
     gameRoom: pick('gameRoom'),
     gameRoomCode: pick('gameRoomCode'),
+    gameFillAi: pick<HTMLButtonElement>('gameFillAi'),
     gameCopyLink: pick<HTMLButtonElement>('gameCopyLink'),
     gameLeave: pick<HTMLButtonElement>('gameLeave'),
     backMenu: pick<HTMLButtonElement>('backMenu'),
@@ -152,6 +155,7 @@ export function collectElements(): Elements {
     leaveRoom: pick<HTMLButtonElement>('leaveRoom'),
     netStatus: pick('netStatus'),
     netNotice: pick('netNotice'),
+    gameNotice: pick('gameNotice'),
     openCustomize: pick<HTMLButtonElement>('openCustomize'),
     toggleMute: pick<HTMLButtonElement>('toggleMute'),
     profileAvatar: pick('profileAvatar'),

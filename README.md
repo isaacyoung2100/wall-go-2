@@ -69,7 +69,7 @@ npm run dev          # 前端 http://localhost:5181 ＋ 連線伺服器 8787
 
 | 指令 | 作用 |
 | --- | --- |
-| `npm test` | 跑完整測試（182 項） |
+| `npm test` | 跑完整測試（196 項） |
 | `npm run typecheck` | TypeScript 型別檢查 |
 | `npm run build` | 型別檢查 ＋ 打包前端到 `dist/`、伺服器到 `dist-server/` |
 | `npm start` | 啟動正式伺服器（同時提供 `dist/` 靜態檔與 WebSocket） |
@@ -192,7 +192,7 @@ Firestore 的存留時間（TTL）政策自動刪除，但 **TTL 需要 Blaze �
 
 規則分頁的直達網址是 `https://console.firebase.google.com/project/<projectId>/firestore/rules`。
 
-同一個瀏覽器開兩個分頁沒辦法當成兩個玩家：匿名身分依來源網域持久化，兩個分頁共用同一個 uid，第二個分頁會被認成房主重新連線。要測跨裝置請用不同瀏覽器、無痕視窗或真的另一台裝置。
+同一個瀏覽器開兩個分頁沒辦法當成兩個玩家：匿名身分依來源網域持久化，兩個分頁共用同一個 uid，第二個分頁會被認成房主重新連線。要測跨裝置請用不同瀏覽器、無痕視窗或真的另一台裝置。（本機開發時 `http://localhost:埠` 與 `http://127.0.0.1:埠` 算不同來源，各開一個分頁就是兩個玩家。）
 
 **這套能保證什麼、不能保證什麼**
 
@@ -218,7 +218,8 @@ Firestore 的存留時間（TTL）政策自動刪除，但 **TTL 需要 Blaze �
 VITE_WALLGO_DEMO=1 npm run dev
 ```
 
-開兩個分頁，一個建房一個加入，就能互相對戰（用 localStorage 串的，跨裝置不會通）。
+開兩個分頁，一個建房一個加入（或兩邊都按快速配對），就能互相對戰（用 localStorage 串的，跨裝置不會通）。
+試玩模式每個分頁有自己的身分（存在 sessionStorage），所以兩個分頁是兩個玩家；重新整理還是同一個人。
 要連真的 Firestore 又不想碰到線上資料，用官方模擬器（設定在 `firebase.json`）：
 
 ```bash
@@ -232,6 +233,9 @@ npm install --no-save firebase-tools@13   # 13.x 吃 Java 17；15.x 要 Java 21 
 VITE_FIREBASE_API_KEY=demo-key VITE_FIREBASE_PROJECT_ID=demo-wallgo \
 VITE_FIREBASE_APP_ID=1:0:web:demo VITE_FIREBASE_EMULATOR=localhost npm run dev
 ```
+
+模擬器預設用 8080（Firestore）與 9099（Auth）。這兩個埠被別的模擬器佔走時，
+可以把埠寫在後面：`VITE_FIREBASE_EMULATOR=localhost:8180:9199`（主機:Firestore 埠:Auth 埠）。
 
 模擬器會載入 `firestore.rules`，所以規則也一起受檢。
 用 `--no-save` 是刻意的：firebase-tools 很大，寫進 devDependencies 會拖慢 CI 的 `npm ci`。
@@ -275,7 +279,7 @@ server/         WebSocket 房間伺服器（與前端共用 src/engine 和 src/a
 docs/           架構總覽、各模組說明與設計決策紀錄
 firestore.rules Firestore 權限規則
 public/         分享預覽圖 og.png、App 圖示、manifest、service worker（可加到主畫面、離線跟電腦下）
-tests/          182 項測試
+tests/          196 項測試
 scripts/        dev 啟動器、AI 量測腳本、三人開局搜尋腳本；brand/ 是預覽圖與圖示的原稿
 ```
 
@@ -398,8 +402,10 @@ npm test
   斜角兩條路徑都被擋才不通、兩者都不能原地不動、棋子種類會跟著棋子移動並正確還原。
 - **AI（16 項）**：終局估算與實際計分一致、原版三種盤式開局勢力完全均等、各難度都回傳合法步、
   找得到一步致勝的封鎖點、不會把自己關進小空間、對隨機走子 10 戰 9 勝以上。
-- **雲端對局（18 項）**：建房與認領座位、重新連線回到原位、房滿擋下、不是你的回合不給下、
-  兩人搶同一個索引只有一個寫得進去、棋譜索引連續、房主權限、重新開局、房主代跑電腦對手。
+- **雲端對局與配對（44 項）**：建房與認領座位、重新連線回到原位、房滿擋下、不是你的回合不給下、
+  兩人搶同一個索引只有一個寫得進去、棋譜索引連續、房主權限、重新開局、房主代跑電腦對手；
+  棋步送不出去時會收回並提示、電腦的棋會自動重試、有人離開會讓出座位、房間被關閉看得到原因；
+  快速配對的併房、僵屍房、房客取消、房主取消、房主消失。
   用記憶體版的假 store 跑，不需要連 Firebase。
 - **伺服器（23 項）**：座位分配與觀戰、斷線重連回到原位、不是你的回合會被擋、
   不合規則的一步會被擋且盤面不受影響、廣播的棋譜重播後與伺服器完全一致、

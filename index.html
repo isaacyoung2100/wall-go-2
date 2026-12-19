@@ -181,6 +181,8 @@
             </div>
           </div>
 
+          <p class="notice game-notice hidden" id="gameNotice" role="status" aria-live="polite"></p>
+
           <div class="stage-hud" id="turnBanner">
             <div class="turn-main">
               <div class="status" id="status"></div>
@@ -225,6 +227,7 @@
               <button type="button" id="gameCopyLink">複製連結</button>
               <button type="button" id="gameLeave">離開房間</button>
             </div>
+            <button type="button" id="gameFillAi" class="fill-ai hidden">空位由電腦遞補</button>
 
             <div class="buttons">
               <button type="button" id="newGame" class="primary">重新開局</button>

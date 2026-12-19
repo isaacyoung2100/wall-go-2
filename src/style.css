@@ -1579,6 +1579,29 @@ button.wide {
   width: 100%;
 }
 
+/* 對局中有人離開時，房主用這顆把空位補成電腦（座位設定在開始畫面，對局中按不到） */
+.fill-ai {
+  width: 100%;
+  margin: 0 0 8px;
+}
+
+/* 對局中的提示（連線不穩、房間被關閉…）：開始畫面那一則在對局時看不到，所以棋盤上方另外放一則 */
+.notice.game-notice {
+  width: 100%;
+  max-width: 704px;
+  flex: none;
+  margin: 0;
+  padding: 8px 13px;
+  border-radius: 12px;
+  background: #fff1dc;
+  border: 1px solid #f0a23b;
+  color: #7c2d12;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  word-break: normal;
+}
+
 .notice {
   margin: 10px 0 0;
   padding: 8px 10px;

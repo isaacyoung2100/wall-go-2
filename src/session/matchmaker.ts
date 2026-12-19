@@ -36,6 +36,10 @@ const CODE_ATTEMPTS = 8;
  * 2. 沒找到就自己開一間帶 `queue` 與 `heartbeat` 的公開房等人進來。
  * 3. 若兩個人幾乎同時各自開房，房號字典序較大的一方在定期重查時會主動放棄自己的空房、
  *    跳進對方房間，避免兩個人各佔一間房永遠配不到。
+ * 4. 三、四人盤要等比較久，途中有人反悔是常態，所以每一種離開都要把位子還回去：
+ *    - 房客取消 → 讓出座位，房間繼續等別人。
+ *    - 房主取消 → 還沒湊滿、沒下過棋就整間刪掉，裡面的房客會自動重新排隊。
+ *    - 房主直接消失（關分頁、斷線）→ 心跳停了，房客發現後自己退出重排。
  */
 export class Matchmaker {
   private readonly store: RoomStore;
@@ -255,6 +259,17 @@ export class Matchmaker {
       }
     });
 
+    if (!isHost) {
+      // 房客：房主的心跳停太久就當他不在了。不檢查的話，房主關掉分頁之後這間房不會再有人進來
+      //（別人查到會因為心跳過期而跳過），已經坐進來的人就永遠卡在「1/3」。
+      this.recheckTimer = setInterval(() => {
+        if (token !== this.opToken || this.state.status !== 'searching' || this.isHost) return;
+        const room = this.latestRoom;
+        if (!room || this.now() - (room.heartbeat ?? 0) <= this.staleMs) return;
+        void this.leaveStaleRoom(code, token);
+      }, this.recheckMs);
+    }
+
     if (isHost) {
       this.hbTimer = setInterval(() => {
         if (token !== this.opToken || this.state.status !== 'searching' || !this.isHost) return;
@@ -294,14 +309,36 @@ export class Matchmaker {
     }
   }
 
+  /** 房主不見了：讓出座位，重新找房或自己開一間 */
+  private async leaveStaleRoom(code: string, token: number): Promise<void> {
+    this.clearWatchers();
+    this.latestRoom = null;
+    this.state = { ...this.state, code: null, playersFound: 1 };
+    this.emit();
+    await this.store.releaseSeat(code, this.me).catch(() => {});
+    if (token !== this.opToken) return;
+    try {
+      await this.findOrCreate(this.state.setupId, this.currentName, token);
+    } catch (err) {
+      if (token !== this.opToken) return;
+      this.state = { ...this.state, status: 'error', error: `配對失敗：${(err as Error).message}` };
+      this.emit();
+    }
+  }
+
   /**
-   * 取消配對：清掉訂閱與計時器；如果目前是房主且房間裡只有自己、還沒下過棋，順手刪掉空房。
+   * 取消配對：清掉訂閱與計時器，並把自己佔的位子還回去。
+   *
+   * - 房主、還沒湊滿也沒下過棋：整間刪掉。裡面如果已經有房客，他們會收到「房間消失」而自動重排，
+   *   比留一間沒有房主的房間給他們空等好。
+   * - 其餘情況（房客，或已經配對成功但還沒進場就反悔）：只讓出自己的座位。
    */
   async cancel(): Promise<void> {
     this.opToken++;
     const prevCode = this.state.code;
     const wasHost = this.isHost;
     const wasSearching = this.state.status === 'searching';
+    const wasMatched = this.state.status === 'matched';
     const room = this.latestRoom;
 
     this.clearWatchers();
@@ -318,11 +355,12 @@ export class Matchmaker {
     };
     this.emit();
 
-    if (wasSearching && wasHost && prevCode) {
-      const solo = !room || (room.moveCount === 0 && room.seats.filter((s) => s.kind !== 'open').length <= 1);
-      if (solo) {
-        await this.store.deleteRoom(prevCode).catch(() => {});
-      }
+    if (!prevCode || (!wasSearching && !wasMatched)) return;
+    const unstarted = !room || (room.moveCount === 0 && room.seats.some((s) => s.kind === 'open'));
+    if (wasSearching && wasHost && unstarted) {
+      await this.store.deleteRoom(prevCode).catch(() => {});
+    } else {
+      await this.store.releaseSeat(prevCode, this.me).catch(() => {});
     }
   }
 

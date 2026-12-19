@@ -15,6 +15,12 @@ export class FakeStore implements RoomStore {
   private moveSubs = new Map<string, Array<(moves: MoveDoc[]) => void>>();
   /** 測試可以觀察實際發生的寫入次數 */
   appendCalls = 0;
+  /** 測試用：設成 true 之後所有寫入都會失敗，模擬網路斷線 */
+  offline = false;
+
+  private guard(): void {
+    if (this.offline) throw new Error('unavailable');
+  }
 
   async createRoom(code: string, room: RoomDoc): Promise<boolean> {
     if (this.rooms.has(code)) return false;
@@ -66,8 +72,19 @@ export class FakeStore implements RoomStore {
     return open;
   }
 
+  async releaseSeat(code: string, clientId: string): Promise<void> {
+    this.guard();
+    const room = this.rooms.get(code);
+    if (!room) return;
+    const mine = room.seats.findIndex((s) => s.owner === clientId);
+    if (mine < 0) return;
+    room.seats[mine] = { kind: 'open', owner: null, name: '', difficulty: null };
+    this.notifyRoom(code);
+  }
+
   async appendMove(code: string, expectedIndex: number, move: Move, by: string): Promise<boolean> {
     this.appendCalls++;
+    this.guard();
     const list = this.moves.get(code);
     const room = this.rooms.get(code);
     if (!list || !room) return false;
@@ -79,6 +96,7 @@ export class FakeStore implements RoomStore {
   }
 
   async updateRoom(code: string, patch: Partial<RoomDoc>): Promise<void> {
+    this.guard();
     const room = this.rooms.get(code);
     if (!room) return;
     Object.assign(room, structuredClone(patch));
@@ -116,6 +134,7 @@ export class FakeStore implements RoomStore {
   }
 
   async resetMoves(code: string): Promise<void> {
+    this.guard();
     this.moves.set(code, []);
     const room = this.rooms.get(code);
     if (room) room.moveCount = 0;

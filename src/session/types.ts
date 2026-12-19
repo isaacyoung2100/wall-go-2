@@ -23,6 +23,10 @@ export interface SessionView {
   canUndo: boolean;
   /** 現在能不能改盤式與座位 */
   canConfigure: boolean;
+  /** 線上房間裡我是不是房主。房主隨時可以把空位補成電腦（有人中途離開時），不受 canConfigure 限制 */
+  host?: boolean;
+  /** 這間線上房已經不能用了（被關閉、連不上）；原因在 notice */
+  closed?: boolean;
   roomCode: string | null;
   /** 連線狀態的一句話說明，本機模式為 null */
   netStatus: string | null;

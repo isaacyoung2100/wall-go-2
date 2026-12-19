@@ -148,4 +148,103 @@ describe('Matchmaker 快速配對', () => {
     expect(store.roomOf(code)).toBeNull();
     expect(store.deleted).toContain(code);
   });
+
+  it('三人盤：房客取消會把位子還回去，房間繼續等人，不會留下幽靈座位', async () => {
+    const store = new FakeStore();
+    const mm1 = new Matchmaker({ store, clientId: 'p1' });
+    const mm2 = new Matchmaker({ store, clientId: 'p2' });
+    const mm3 = new Matchmaker({ store, clientId: 'p3' });
+    const mm4 = new Matchmaker({ store, clientId: 'p4' });
+
+    await mm1.start('3p-ii', '一號');
+    await flush();
+    const code = mm1.snapshot().code!;
+    await mm2.start('3p-ii', '二號');
+    await flush();
+    expect(mm1.snapshot().playersFound).toBe(2);
+
+    await mm2.cancel();
+    await flush();
+    expect(store.roomOf(code)!.seats.map((s) => s.owner)).toEqual(['p1', null, null]);
+    expect(mm1.snapshot().playersFound).toBe(1);
+
+    // 位子真的空出來了：後面再來兩個人就能湊滿
+    await mm3.start('3p-ii', '三號');
+    await flush();
+    await mm4.start('3p-ii', '四號');
+    await flush();
+    expect(mm1.snapshot().status).toBe('matched');
+    expect(store.roomOf(code)!.seats.map((s) => s.owner)).toEqual(['p1', 'p3', 'p4']);
+    for (const mm of [mm1, mm2, mm3, mm4]) mm.dispose();
+  });
+
+  it('三人盤：房主取消時整間刪掉，已經進來的房客自動重新排隊', async () => {
+    const store = new FakeStore();
+    const mm1 = new Matchmaker({ store, clientId: 'p1' });
+    const mm2 = new Matchmaker({ store, clientId: 'p2' });
+
+    await mm1.start('3p-ii', '一號');
+    await flush();
+    const code = mm1.snapshot().code!;
+    await mm2.start('3p-ii', '二號');
+    await flush();
+    expect(mm2.snapshot().code).toBe(code);
+
+    await mm1.cancel();
+    await flush();
+    await flush();
+    expect(store.roomOf(code)).toBeNull();
+    // 房客沒有被丟在一間沒有房主的房間裡：他自己開了一間新的繼續等
+    const snap = mm2.snapshot();
+    expect(snap.status).toBe('searching');
+    expect(snap.code).not.toBeNull();
+    expect(snap.code).not.toBe(code);
+    expect(store.roomOf(snap.code!)!.hostId).toBe('p2');
+    mm2.dispose();
+  });
+
+  it('房主直接消失（心跳停了）：房客會自己退出重排，不會永遠卡在 2/3', async () => {
+    const store = new FakeStore();
+    let clock = 1_000_000;
+    const now = () => clock;
+    const host = new Matchmaker({ store, clientId: 'p1', now, heartbeatMs: 1_000_000 });
+    const mm2 = new Matchmaker({ store, clientId: 'p2', now, recheckMs: 10 });
+
+    await host.start('3p-ii', '一號');
+    await flush();
+    const code = host.snapshot().code!;
+    await mm2.start('3p-ii', '二號');
+    await flush();
+    expect(mm2.snapshot().code).toBe(code);
+
+    // 心跳還新鮮時不能亂跑
+    await new Promise((r) => setTimeout(r, 40));
+    expect(mm2.snapshot().code).toBe(code);
+
+    // 房主關掉分頁：不會再送心跳，也沒有機會取消
+    clock += 60_000;
+    await new Promise((r) => setTimeout(r, 60));
+    const snap = mm2.snapshot();
+    expect(snap.status).toBe('searching');
+    expect(snap.code).not.toBe(code);
+    expect(store.roomOf(code)!.seats.map((s) => s.owner)).toEqual(['p1', null, null]);
+    mm2.dispose();
+  });
+
+  it('已經配對成功、還沒進場就反悔：會讓出座位，不會留一個不存在的對手給別人', async () => {
+    const store = new FakeStore();
+    const mmA = new Matchmaker({ store, clientId: 'player-a' });
+    const mmB = new Matchmaker({ store, clientId: 'player-b' });
+    await mmA.start('2p-ii', '玩家A');
+    await flush();
+    await mmB.start('2p-ii', '玩家B');
+    await flush();
+    const code = mmA.snapshot().code!;
+    expect(mmB.snapshot().status).toBe('matched');
+
+    await mmB.cancel();
+    await flush();
+    expect(store.roomOf(code)!.seats.map((s) => s.owner)).toEqual(['player-a', null]);
+    mmA.dispose();
+  });
 });
